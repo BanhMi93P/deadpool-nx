@@ -306,6 +306,11 @@ DekoCompiler::DekoCompiler(pipeline_stage stage, int optLevel) :
 
 DekoCompiler::~DekoCompiler()
 {
+	// Port 162 (from fnxf_xiii, its uam patch 11): free nv50_ir_generate_code allocations (nouveau frees in nvc0_program_destroy).
+	free(m_info.bin.code);
+	free(m_info.bin.relocData);
+	free(m_info.bin.fixupData);
+	free(m_info.bin.syms);
 	if (m_glsl)
 		glsl_program_free(m_glsl);
 

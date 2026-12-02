@@ -10,7 +10,10 @@
  */
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -38,7 +41,54 @@ REXCVAR_DEFINE_BOOL(kernel_handle_lookup_spin, true, "Kernel",
                     "before it blocks in the kernel, as the global region's lookups did. false: it blocks at once")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+REXCVAR_DEFINE_BOOL(kernel_handle_lookup_striped, false, "Kernel",
+                    "A handle lookup takes no lock: 8 cache-line reader stripes and a writer flag, writers still "
+                    "serialised on the table's lock (sleeping-dogs-nx). false: the table's own lock, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace rex::system::util {
+
+namespace {
+// Port 456 & 459: kernel_handle_lookup_own_lock (bit 0) and kernel_handle_lookup_striped (bit 1) latched in one
+// atomic byte without a function-local static load-acquire guard on every lookup.
+std::atomic<int8_t> g_lookup_mode{-1};
+[[gnu::always_inline]] inline uint8_t LookupMode() {
+  int8_t mode = g_lookup_mode.load(std::memory_order_relaxed);
+  if (mode < 0) [[unlikely]] {
+    mode = int8_t((REXCVAR_GET(kernel_handle_lookup_own_lock) ? 1 : 0) |
+                  (REXCVAR_GET(kernel_handle_lookup_striped) ? 2 : 0));
+    g_lookup_mode.store(mode, std::memory_order_relaxed);
+  }
+  return uint8_t(mode);
+}
+}  // namespace
+
+struct ObjectTable::ScopedTableWriteLock {
+  ObjectTable& ot;
+  std::unique_lock<std::mutex> lock;
+  // Port 456: the handshake only with the striped readers (the only ones that touch a stripe or read writer_active_).
+  const bool striped = LookupMode() == 3u;
+  explicit ScopedTableWriteLock(ObjectTable& o) : ot(o), lock(o.table_mutex_) {
+    if (!striped)
+      return;
+    ot.writer_active_.store(1u, std::memory_order_seq_cst);
+    for (uint32_t i = 0; i < kReaderStripes; ++i) {
+      uint32_t spins = 0;
+      while (ot.reader_stripes_[i].count.load(std::memory_order_seq_cst) != 0u) {
+        // Port 401: bounded, then a short sleep (a preempted reader on this core must get to run).
+        if (++spins < 256) {
+          CpuRelax();
+        } else {
+          std::this_thread::sleep_for(std::chrono::microseconds(20));
+        }
+      }
+    }
+  }
+  ~ScopedTableWriteLock() {
+    if (striped)
+      ot.writer_active_.store(0u, std::memory_order_release);
+  }
+};
 
 ObjectTable::ObjectTable() {}
 
@@ -54,7 +104,7 @@ void ObjectTable::Reset() {
   ObjectTableEntry* old_table;
   uint32_t old_capacity;
   {
-    std::lock_guard<std::mutex> table_lock(table_mutex_);
+    ScopedTableWriteLock table_lock(*this);
     old_table = table_;
     old_capacity = table_capacity_;
     table_capacity_ = 0;
@@ -107,7 +157,7 @@ X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
 bool ObjectTable::Resize(uint32_t new_capacity) {
   uint32_t new_size = new_capacity * sizeof(ObjectTableEntry);
   uint32_t old_size = table_capacity_ * sizeof(ObjectTableEntry);
-  std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56): realloc may move the table
+  ScopedTableWriteLock table_lock(*this);  // blur-nx (2026-11-13, #56): realloc may move the table
   auto new_table = reinterpret_cast<ObjectTableEntry*>(realloc(table_, new_size));
   if (!new_table) {
     return false;
@@ -139,7 +189,7 @@ X_STATUS ObjectTable::AddHandle(XObject* object, X_HANDLE* out_handle) {
     // Stash.
     if (XSUCCEEDED(result)) {
       {
-        std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
+        ScopedTableWriteLock table_lock(*this);  // blur-nx (2026-11-13, #56)
         ObjectTableEntry& entry = table_[slot];
         entry.object = object;
         entry.handle_ref_count = 1;
@@ -226,7 +276,7 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
   if (entry->object) {
     auto object = entry->object;
     {
-      std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
+      ScopedTableWriteLock table_lock(*this);  // blur-nx (2026-11-13, #56)
       entry->object = nullptr;
     }
     assert_zero(entry->handle_ref_count);
@@ -271,7 +321,7 @@ void ObjectTable::PurgeAllObjects() {
   // blur-nx (2026-11-13, #56): the entries cleared under table_mutex_, their objects released after.
   std::vector<XObject*> purged;
   {
-    std::lock_guard<std::mutex> table_lock(table_mutex_);
+    ScopedTableWriteLock table_lock(*this);
     for (uint32_t slot = 0; slot < table_capacity_; slot++) {
       auto& entry = table_[slot];
       if (entry.object && !entry.object->is_host_object()) {
@@ -320,7 +370,30 @@ XObject* ObjectTable::LookupObject(X_HANDLE handle, bool already_locked) {
   XObject* object = nullptr;
   // blur-nx (2026-11-13, #56, kernel_handle_lookup_own_lock): the table's own lock (see table_mutex_); a lookup
   // finding it taken counts as kObjBlocked, as one finding the global region taken did.
-  static const bool own_lock = REXCVAR_GET(kernel_handle_lookup_own_lock);
+  const uint8_t lookup_mode = LookupMode();  // port 456: one latch for both keys
+  const bool own_lock = (lookup_mode & 1u) != 0;
+  if (lookup_mode == 3u) {
+    thread_local uint32_t tl_stripe = UINT32_MAX;
+    uint32_t stripe = tl_stripe;
+    if (stripe == UINT32_MAX) [[unlikely]] {
+      stripe = next_reader_stripe_.fetch_add(1u, std::memory_order_relaxed) & (kReaderStripes - 1u);
+      tl_stripe = stripe;
+    }
+    reader_stripes_[stripe].count.fetch_add(1u, std::memory_order_seq_cst);
+    if (writer_active_.load(std::memory_order_seq_cst) == 0u) [[likely]] {
+      REX_SYS_COUNT(rex::syscount::kObjLookup, 1);
+      const uint32_t slot = GetHandleSlot(handle);
+      if (slot < table_capacity_) {
+        object = table_[slot].object;
+        if (object) {
+          object->Retain();
+        }
+      }
+      reader_stripes_[stripe].count.fetch_sub(1u, std::memory_order_release);
+      return object;
+    }
+    reader_stripes_[stripe].count.fetch_sub(1u, std::memory_order_release);
+  }
   std::unique_lock<std::recursive_mutex> region;
   std::unique_lock<std::mutex> table_lock;
   if (own_lock) {
@@ -465,7 +538,7 @@ X_STATUS ObjectTable::RestoreHandle(X_HANDLE handle, XObject* object) {
 
   if (table_capacity_ > slot) {
     {
-      std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
+      ScopedTableWriteLock table_lock(*this);  // blur-nx (2026-11-13, #56)
       table_[slot].object = object;
     }
     object->Retain();

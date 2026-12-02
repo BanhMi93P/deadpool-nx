@@ -2330,7 +2330,9 @@ namespace plume {
             t->ownsMemory = false;
             DkImageLayoutMaker m;
             dkImageLayoutMakerDefaults(&m, device->dk);
-            m.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_HwCompression | DkImageFlags_Usage2DEngine;
+            m.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
+                      (Deko3DGetOptions().swapchainCompression ? DkImageFlags_HwCompression : 0u) |
+                      DkImageFlags_Usage2DEngine;
             m.format = format;
             m.dimensions[0] = w;
             m.dimensions[1] = h;
@@ -2352,7 +2354,8 @@ namespace plume {
             return false;
         }
         dkSwapchainSetSwapInterval(swapchain, vsync ? 1 : 0);
-        logf("swapchain: %u images of %ux%u (format %d), swap interval %u", count, w, h, int(format), vsync ? 1u : 0u);
+        logf("swapchain: %u images of %ux%u (format %d, %s), swap interval %u", count, w, h, int(format),
+             Deko3DGetOptions().swapchainCompression ? "compressed" : "not compressed", vsync ? 1u : 0u);
         return true;
     }
 

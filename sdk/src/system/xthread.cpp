@@ -74,7 +74,54 @@ static size_t GuestHostStackBytes() {
 }
 
 #if REX_PLATFORM_SWITCH
+REXCVAR_DEFINE_STRING(guest_thread_entry_cores, "", "Threading",
+                      "Host core masks for guest threads by their entry point, taken as each starts: a comma-separated "
+                      "list of ADDRESS=MASK in hex (bits 0-3 = cores 0-3, within the process's; the highest core "
+                      "preferred). Example: \"83100700=0xF\". Empty: no change")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace {
+struct EntryCores {
+  uint32_t address;
+  uint32_t mask;
+};
+const std::vector<EntryCores>& GuestEntryCores() {
+  static const std::vector<EntryCores> table = [] {
+    std::vector<EntryCores> t;
+    const std::string spec = REXCVAR_GET(guest_thread_entry_cores);
+    size_t at = 0;
+    while (at < spec.size()) {
+      size_t end = spec.find(',', at);
+      if (end == std::string::npos) end = spec.size();
+      const std::string item = spec.substr(at, end - at);
+      const size_t eq = item.find('=');
+      if (eq != std::string::npos) {
+        const uint32_t address = uint32_t(std::strtoul(item.substr(0, eq).c_str(), nullptr, 16));
+        const uint32_t mask = uint32_t(std::strtoul(item.substr(eq + 1).c_str(), nullptr, 16)) & 0xF;
+        if (address && mask) t.push_back({address, mask});
+      }
+      at = end + 1;
+    }
+    return t;
+  }();
+  return table;
+}
+void PlaceGuestThreadByEntry(const std::string& name, uint32_t entry) {
+  uint32_t mask = 0;
+  for (const EntryCores& e : GuestEntryCores())
+    if (e.address == entry) mask = e.mask;
+  if (!mask) {
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 64)
+      REXLOG_INFO("[threads] guest thread {} starts at {:08X}", name, entry);
+    return;
+  }
+  const int priority = RexSwitchCurrentThreadPriority();
+  const int preferred = 31 - __builtin_clz(mask);
+  const bool ok = (!(mask & 0x8) || priority >= 0x3B) && RexSwitchSetCurrentThreadCores(preferred, mask);
+  REXLOG_INFO("[threads] guest thread {} starts at {:08X}: cores {:#x} preferring {} {} (priority {:#x}; "
+              "guest_thread_entry_cores)", name, entry, mask, preferred, ok ? "taken" : "not taken", priority);
+}
 // banjo-nx (2026-10-20, from sa2-nx, RexSetGuestThreadCoreLayout): the guest
 // threads' cores besides the main thread's (0: the process's, as before), and
 // the preferred one among them, for the threads created from then on.
@@ -767,6 +814,10 @@ void XThread::Execute() {
                  address);
     return;
   }
+
+#if REX_PLATFORM_SWITCH
+  if (guest_thread_) PlaceGuestThreadByEntry(thread_name_, creation_params_.start_address);
+#endif
 
   auto *ctx = thread_state_->context();
   uint8_t *base = memory->virtual_membase();

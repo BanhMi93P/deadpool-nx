@@ -12398,6 +12398,9 @@ uint64_t g_frame_splits = 0;
 // A shader the renderer does not know yet answers "not inert" (the draw path handles it as before).
 // sasrt-nx (2026-11-08, sasrt_gpu_export_raster_discard): allow_vs_exports: a vertex shader's memory exports allowed (the
 // draw's render state writes nothing; its exports still happen).
+namespace native {
+extern bool g_occlusion_query_open;
+}
 [[gnu::noinline]] bool SasrtInertDrawLocked(const u8 *device_state, bool allow_vs_exports = false) {
   const GuestDevice device(device_state);
   if (!device.valid())
@@ -12617,7 +12620,8 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   }
   // sasrt-nx (2026-11-08, sasrt_gpu_skip_inert_draws): before the fast path and the targets (SasrtInertDrawLocked). The
   // chain's next draw then finds no kept state of this one (its sequence number is not the last kept + 1): the full path.
-  if (sasrt::gpu_round::On(sasrt::gpu_round::kInertDraws)) {
+  // gears-nx (2026-11-20): keep occlusion bounding-box draws between BEGIN and END even when writing no colour/depth.
+  if (sasrt::gpu_round::On(sasrt::gpu_round::kInertDraws) && !native::g_occlusion_query_open) {
     const GuestDevice inert_device(device_state);
     const u32 dc = inert_device.valid() ? u32(inert_device.dev().m_ControlPacket.DepthControl) : 6u;
     if ((dc & 6) != 6 && SasrtInertDrawLocked(device_state)) [[unlikely]] {

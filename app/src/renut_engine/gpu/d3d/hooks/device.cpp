@@ -1440,6 +1440,16 @@ DEADPOOL_RENUT_HOOK_RAW(sub_82D938E0) {  // IDirect3DQuery9::Issue
       if (flags & 1) {  // D3DISSUE_END
         qbytes[20] |= 0xC0;
       }
+      const u32 type = *reinterpret_cast<const be_u32 *>(qbytes + 4);
+      if (type == 9u && (flags & 3u) != 0u) {
+        const u32 device_va = *reinterpret_cast<const be_u32 *>(qbytes);
+        if (!device_va || !IsRecordingCommandBuffer(device_va)) {
+          if (device_va) {
+            FlushDeferredVertices(device_va);
+          }
+          ::renut::gpu::native::NoteOcclusionIssue(query_va, flags);
+        }
+      }
     }
   }
   ctx.r3.u64 = 0;  // S_OK
@@ -1449,7 +1459,8 @@ DEADPOOL_RENUT_HOOK_RAW(sub_82D93B90) {  // IDirect3DQuery9::GetData
   static bool s_logged = false;
   if (!s_logged) {
     s_logged = true;
-    RGPU_INFO("D3DQuery::GetData/BlockUntilComplete hook active (occlusion/event queries simulated)");
+    RGPU_INFO("D3DQuery::GetData/BlockUntilComplete hook active (occlusion={})",
+              ::renut::gpu::native::RealOcclusionOn() ? "hardware" : "simulated");
   }
 
   const u32 query_va = ctx.r3.u32;
@@ -1458,7 +1469,10 @@ DEADPOOL_RENUT_HOOK_RAW(sub_82D93B90) {  // IDirect3DQuery9::GetData
   (void)ctx.r6.u32;
 
   if (data_va && size >= 4) {
-    *GuestPtr<be_u32>(data_va) = 1;
+    const u8 *qbytes = query_va ? GuestPtr<u8>(query_va) : nullptr;
+    const bool is_occ = qbytes && (*reinterpret_cast<const be_u32 *>(qbytes + 4) == 9u);
+    const u32 val = is_occ ? ::renut::gpu::native::OcclusionSamples(query_va, 1u) : 1u;
+    *GuestPtr<be_u32>(data_va) = val;
     if (size >= 8) {
       *GuestPtr<be_u32>(data_va + 4) = 0;
     }
@@ -1482,7 +1496,9 @@ DEADPOOL_RENUT_HOOK_RAW(sub_829ACFF0) {  // D3DQuery_BlockUntilComplete / RHIGet
   (void)ctx.r5.u32;
 
   if (data_va) {
-    *GuestPtr<be_u32>(data_va) = 1;
+    const u8 *qbytes = query_va ? GuestPtr<u8>(query_va) : nullptr;
+    const bool is_occ = qbytes && (*reinterpret_cast<const be_u32 *>(qbytes + 4) == 9u);
+    *GuestPtr<be_u32>(data_va) = is_occ ? ::renut::gpu::native::OcclusionSamples(query_va, 1u) : 1u;
   }
 
   if (query_va) {

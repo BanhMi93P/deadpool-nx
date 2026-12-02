@@ -10,6 +10,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -103,6 +104,14 @@ class ObjectTable {
   // while holding it), so a lookup sees a whole entry and retains its object before a removal can release it.
   // Order: the global critical region, then this.
   std::mutex table_mutex_;
+  struct ScopedTableWriteLock;
+  struct alignas(64) ReaderStripe {
+    std::atomic<uint32_t> count{0};
+  };
+  static constexpr uint32_t kReaderStripes = 8;
+  ReaderStripe reader_stripes_[kReaderStripes];
+  std::atomic<uint32_t> writer_active_{0};
+  std::atomic<uint32_t> next_reader_stripe_{0};
   uint32_t table_capacity_ = 0;
   ObjectTableEntry* table_ = nullptr;
   uint32_t last_free_entry_ = 0;

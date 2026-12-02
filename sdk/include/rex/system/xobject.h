@@ -233,8 +233,20 @@ class XObject {
 
   // Stash native pointer into X_DISPATCH_HEADER
   static void StashHandle(X_DISPATCH_HEADER* header, uint32_t handle) {
-    header->wait_list_flink = kXObjSignature;
     header->wait_list_blink = handle;
+    // Publish wait_list_blink before readers observe kXObjSignature without global lock.
+    constexpr uint32_t kSigBe = rex::byte_swap(static_cast<uint32_t>(kXObjSignature));
+    if ((reinterpret_cast<uintptr_t>(header) & 3u) == 0u) {
+#if defined(__GNUC__) || defined(__clang__)
+      __atomic_store_n(reinterpret_cast<uint32_t*>(&header->wait_list_flink), kSigBe,
+                       __ATOMIC_RELEASE);
+#else
+      std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(&header->wait_list_flink))
+          .store(kSigBe, std::memory_order_release);
+#endif
+    } else {
+      header->wait_list_flink = kXObjSignature;
+    }
   }
 
   static uint32_t TimeoutTicksToMs(int64_t timeout_ticks);

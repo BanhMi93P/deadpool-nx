@@ -9,9 +9,11 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <vector>
 
 #include <rex/chrono/clock.h>
+#include <rex/cvar.h>
 #include <rex/stream.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/util/string_utils.h>  // For TranslateAnsiStringAddress
@@ -30,6 +32,8 @@
 #include <rex/sys_counters.h>
 
 #include "global_lock_spin.h"
+
+REXCVAR_DECLARE(bool, kernel_handle_lookup_striped);  // port 401: system/util/object_table.cpp
 
 namespace rex::system {
 
@@ -411,9 +415,35 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
   // We identify this by setting wait_list_flink to a magic value. When set,
   // wait_list_blink will hold a handle to our object.
 
-  auto global_lock = AcquireGlobalSpin(rex::thread::global_critical_region::mutex());
-
   auto header = reinterpret_cast<X_DISPATCH_HEADER*>(native_ptr);
+  // Port 401 (sleeping-dogs-nx; with kernel_handle_lookup_striped, off): a header that already carries the stashed
+  // handle's signature (StashHandle publishes it with a release store after the handle) is answered without the global
+  // critical region.
+  static std::atomic<int8_t> lock_free_latch{-1};  // port 459: latched without a guard
+  int8_t lock_free_v = lock_free_latch.load(std::memory_order_relaxed);
+  if (lock_free_v < 0) [[unlikely]] {
+    lock_free_v = REXCVAR_GET(kernel_handle_lookup_striped) ? 1 : 0;
+    lock_free_latch.store(lock_free_v, std::memory_order_relaxed);
+  }
+  const bool lock_free = lock_free_v != 0;
+  constexpr uint32_t kSigBe = rex::byte_swap(static_cast<uint32_t>(kXObjSignature));
+  if (lock_free && (reinterpret_cast<uintptr_t>(header) & 3u) == 0u) {
+#if defined(__GNUC__) || defined(__clang__)
+    const uint32_t flink_be =
+        __atomic_load_n(reinterpret_cast<const uint32_t*>(&header->wait_list_flink),
+                        __ATOMIC_ACQUIRE);
+#else
+    const uint32_t flink_be =
+        std::atomic_ref<const uint32_t>(*reinterpret_cast<const uint32_t*>(&header->wait_list_flink))
+            .load(std::memory_order_acquire);
+#endif
+    if (flink_be == kSigBe) {
+      uint32_t handle = header->wait_list_blink;
+      return kernel_state->object_table()->LookupObject<XObject>(handle);
+    }
+  }
+
+  auto global_lock = AcquireGlobalSpin(rex::thread::global_critical_region::mutex());
 
   if (as_type == -1) {
     as_type = header->type;

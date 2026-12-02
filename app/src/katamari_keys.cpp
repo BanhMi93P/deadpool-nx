@@ -5,7 +5,9 @@
 // Each comes back with its own file once it has been moved to Beautiful Katamari's functions (docs/katamari-notes.md).
 
 #include <rex/cvar.h>
+#include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/ppc.h>
 
 #include <algorithm>
 #include <atomic>
@@ -256,4 +258,44 @@ void ApplyLanguageConfig() {
 
 // renut_engine/cvar_menu.cpp's toml writer (N&B's in-game settings menu, not built): the keyboard controls dialog
 // calls it after a rebind. Not written here: the toml a test or the user wrote stays as it is.
+// PhysX 30 Hz substep clamp for Deadpool (NxScene::computeSubSteps @ 0x831B78E8)
+REXCVAR_DEFINE_DOUBLE(deadpool_physx_max_dt, 0.0, "Deadpool/Physics",
+                      "Max elapsed dt (s) passed to NxScene::computeSubSteps (0 = unchanged)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(deadpool_physx_max_substeps, 0, "Deadpool/Physics",
+                     "Max PhysX fixed substeps per frame passed to NxScene::computeSubSteps (0 = unchanged)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_DOUBLE(deadpool_physx_min_timestep, 0.0, "Deadpool/Physics",
+                      "Min PhysX fixed substep duration (s) in NxScene::computeSubSteps (0 = unchanged)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+REX_EXTERN(__imp__sub_831B78E8);
+REX_HOOK_RAW(sub_831B78E8) {
+  struct PhysxConfig {
+    double max_dt;
+    double min_ts;
+    int32_t max_sub;
+  };
+  static const PhysxConfig cfg{
+      REXCVAR_GET(deadpool_physx_max_dt),
+      REXCVAR_GET(deadpool_physx_min_timestep),
+      REXCVAR_GET(deadpool_physx_max_substeps),
+  };
+  if (cfg.max_dt > 0.0 && ctx.f1.f64 > cfg.max_dt) {
+    ctx.f1.f64 = cfg.max_dt;
+  }
+  if (ctx.r6.s32 == 0) {
+    if (cfg.min_ts > 0.0 && ctx.f2.f64 > 0.0 && ctx.f2.f64 < cfg.min_ts) {
+      ctx.f2.f64 = cfg.min_ts;
+    }
+    if (cfg.max_sub > 0 && ctx.r5.u32 > static_cast<uint32_t>(cfg.max_sub)) {
+      ctx.r5.u32 = static_cast<uint32_t>(cfg.max_sub);
+    }
+    if (cfg.max_sub == 1 && ctx.f2.f64 > 0.0 && ctx.f1.f64 > ctx.f2.f64) {
+      ctx.f1.f64 = ctx.f2.f64;
+    }
+  }
+  __imp__sub_831B78E8(ctx, base);
+}
+
 void RenutSaveConfig() {}

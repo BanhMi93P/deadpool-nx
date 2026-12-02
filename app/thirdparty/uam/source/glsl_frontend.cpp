@@ -114,7 +114,14 @@ struct gl_program_with_tgsi : public gl_program
 static void
 destroy_gl_program_with_tgsi(void* p)
 {
-	gl_program_with_tgsi::from_ptr(p)->cleanup();
+	gl_program_with_tgsi* prog = gl_program_with_tgsi::from_ptr(p);
+	prog->cleanup();
+	// Port 162 (from fnxf_xiii, its uam patch 11): free parameter list when the program itself goes.
+	if (prog->Parameters)
+	{
+		_mesa_free_parameter_list(prog->Parameters);
+		prog->Parameters = NULL;
+	}
 }
 
 static void
@@ -580,10 +587,15 @@ unsigned glsl_program_compute_get_shared_size(glsl_program prg)
 void glsl_program_free(glsl_program prg)
 {
 	for (unsigned i = 0; i < MESA_SHADER_STAGES; i++) {
-		if (prg->_LinkedShaders[i])
+		if (prg->_LinkedShaders[i]) {
 			ralloc_free(prg->_LinkedShaders[i]->Program);
+			// Port 162 (from fnxf_xiii, its uam patch 11): free the linked shader itself.
+			ralloc_free(prg->_LinkedShaders[i]);
+			prg->_LinkedShaders[i] = nullptr;
+		}
 	}
 
+	delete prg->UniformHash;  // port 162 (from fnxf_xiii, its uam patch 11)
 	delete prg->AttributeBindings;
 	delete prg->FragDataBindings;
 	delete prg->FragDataIndexBindings;

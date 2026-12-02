@@ -147,6 +147,9 @@ int RexSwitchResumeThread(pthread_t thread);
 /* Unique id of the current thread. Horizon has no gettid(). */
 uint32_t RexSwitchCurrentThreadId(void);
 
+/* Returns the current thread's Horizon priority, or -1 on failure. */
+int RexSwitchCurrentThreadPriority(void);
+
 /* Changes the priority of the current thread. */
 void RexSwitchSetCurrentThreadPriority(int priority);
 /* Same, but reports whether the kernel really accepted it. Use it when that must be checked. */
@@ -158,6 +161,11 @@ bool RexSwitchSetCurrentThreadPriorityOk(int priority);
  * accepted it. See the long comment in the .cpp.
  */
 bool RexSwitchSetCurrentThreadCore(int core);
+
+/*
+ * Gears-NX: set preferred core and raw process-allowed core mask (can include core 3 when allowed).
+ */
+bool RexSwitchSetCurrentThreadCores(int preferred, unsigned mask);
 
 /*
  * banjo-nx (2026-10-20, from sa2-nx): the calling thread's core mask (the process's cores only) with 'preferred' as its preferred

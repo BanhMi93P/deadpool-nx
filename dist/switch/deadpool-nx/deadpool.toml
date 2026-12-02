@@ -47,10 +47,24 @@ blur_small_alloc_mb = 0
 banjo_system_core = 1
 banjo_system_core_xma = true
 banjo_system_core_compiles = false
-banjo_system_core_uam = false
+banjo_system_core_uam = true
+banjo_deko3d_background_compile_share = 50
+banjo_deko3d_eager_kicks = true
 deadpool_system_core_max_pct = 20
 banjo_deko3d_compile_wait_boost = false
 audio_xma_kick_without_lock = false
+
+# Switch CPU/GPU & Deadpool runtime optimizations
+deadpool_occlusion_real = true
+guest_thread_entry_cores = "83100700=0xF,82D27FD8=0xF,82D7FD28=0xF,82D7A390=0xF"
+switch_thread_priorities = "Main XThread=0x30"
+kernel_critsec_direct_futex = true
+kernel_handle_lookup_striped = true
+renut_dksh_unlocked_reads = true
+ssasr_present_uncompressed = true
+deadpool_physx_max_dt = 0.033334
+deadpool_physx_max_substeps = 1
+deadpool_physx_min_timestep = 0.033333
 
 # Release-clean monitor & diagnostic defaults (keep off when playing normally)
 log_level = "warn"

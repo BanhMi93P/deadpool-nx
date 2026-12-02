@@ -291,14 +291,15 @@ getDualIssueClass(const Instruction *insn)
 bool
 TargetGM107::canDualIssue(const Instruction *a, const Instruction *b) const
 {
-   if (!a->canCommuteDefDef(b) || !a->canCommuteDefSrc(b))
-      return false;
-
+   // Port 162 (from fnxf_xiii, its uam patch 10): check classes first before scanning operand lists.
    DualIssueClass ac = getDualIssueClass(a);
    DualIssueClass bc = getDualIssueClass(b);
 
    // Dual issue is allowed if the first instruction is ALU, and the second is not
-   return ac == ALU && bc != ALU;
+   if (!(ac == ALU && bc != ALU))
+      return false;
+
+   return a->canCommuteDefDef(b) && a->canCommuteDefSrc(b);
 }
 
 // Return the number of stall counts needed to complete a single instruction.

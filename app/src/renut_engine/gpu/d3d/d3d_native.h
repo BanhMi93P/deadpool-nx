@@ -413,4 +413,10 @@ void EndExport(Device device, u32 index, u32 resource, u32 flags);
 u32 QueryBlockPhysical(u32 pointer);
 bool AnswerOcclusionQuery(u32 query);
 
+// Real Deko3D hardware occlusion queries (deadpool_occlusion_real, from Gears-NX / Port 395).
+extern bool g_occlusion_query_open;
+bool RealOcclusionOn();
+void NoteOcclusionIssue(u32 query, u32 flags);
+u32 OcclusionSamples(u32 query, u32 fallback);
+
 }  // namespace renut::gpu::native

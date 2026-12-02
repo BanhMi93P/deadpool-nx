@@ -1570,10 +1570,19 @@ GCRA::cleanup(const bool success)
       if (success) {
          lval->reg.data.id = lval->join->reg.data.id;
       } else {
-         for (Value::DefIterator d = lval->defs.begin(); d != lval->defs.end();
-              ++d)
-            lval->join->defs.remove(*d);
          lval->join = lval;
+      }
+   }
+
+   // Port 495 (pgr3-nx, 2026-12-01): after a failed round, rebuild every value's definitions from remaining instructions.
+   if (!success) {
+      for (ArrayList::Iterator it = func->allLValues.iterator(); !it.end(); it.next())
+         reinterpret_cast<LValue *>(it.get())->defs.clear();
+      for (ArrayList::Iterator it = func->allInsns.iterator(); !it.end(); it.next()) {
+         Instruction *insn = reinterpret_cast<Instruction *>(it.get());
+         for (int d = 0; insn->defExists(d); ++d)
+            if (LValue *v = insn->getDef(d)->asLValue())
+               v->defs.push_back(&insn->def(d));
       }
    }
 

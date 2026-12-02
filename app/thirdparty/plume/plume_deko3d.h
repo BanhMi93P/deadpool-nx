@@ -1091,6 +1091,9 @@ namespace plume {
     // zcull: the queue keeps its Zcull context (hierarchical depth culling; SwitchWakerHD saw depth-biased decals dropped in
     // 4x8 tiles with it).
     struct Deko3DOptions {
+        // ssasr-nx (2026-12-01, Port 479): whether the swapchain's colour images are made with hardware compression
+        // (true, as before) or without: dkQueuePresentImage decompresses a compressed one at every present.
+        bool swapchainCompression = true;
         bool depthCompression = false;
         bool zcull = false;
         // sasrt-nx (2026-11-11, port 82; its GPU list's row 2; UNTESTED), sasrt_gpu_precise_stencil_write: a pipeline's

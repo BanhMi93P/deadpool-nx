@@ -130,6 +130,10 @@ To temporarily disable DLC loading without deleting your files (saves are unaffe
 | `input_xbox_layout` | `false` | `false`: physical Xbox button positions with Switch Momentum HUD icons; `true`: match by button letter |
 | `input_joycon_sideways` | `true` | Allow single Joy-Con sideways grip |
 | `banjo_renut_resolve_skip` | `true` | Skip redundant EDRAM resolves where target contents are already current |
+| `deadpool_occlusion_real` | `true` | Real hardware deko3d occlusion queries (`DkCounter_SamplesPassed`) for UE3 visibility culling |
+| `ssasr_present_uncompressed` | `true` | Uncompressed swapchain images to skip present-time decompression pass |
+| `renut_dksh_unlocked_reads` | `true` | Lock-free per-thread DKSH shader cache reads |
+| `deadpool_physx_max_substeps` | `1` | Clamp PhysX fixed substeps to 30 Hz (with `deadpool_physx_max_dt = 0.033334`) |
 | `deadpool_perf_log` | `false` | Write periodic frame-time and CPU/GPU diagnostic telemetry to `logs/` |
 
 </div>
@@ -180,9 +184,11 @@ Community guides:
   SPIRV-Cross into optimized deko3d GLSL (`deko3d_glsl.bin`) and precompiled with
   [uam](https://github.com/devkitPro/uam) into **26,394** native Maxwell shader binaries (`deko3d_shaders.bin`).
 - **Audio, Physics & CPU optimizations.** ARM64 NEON-vectorized audio resampling, XMA voice packet decoding, FMOD
-  5.1/multi-channel mixing, and PhysX PGS constraint solvers, native `libmspack` LZX streaming decompression, `plume`
-  CPU/GPU heap reserve protection, fast AArch64 VMX estimates, single-mode FPCR float execution, and verified
-  stack-slot vector forwarding.
+  5.1/4-channel/multi-channel mixing, and PhysX PGS constraint solvers, 30 Hz PhysX substep clamping, Core 3
+  AudioMixer/UAM core offload, Horizon futex critical sections (`kernel_critsec_direct_futex`) & striped lock-free
+  kernel handle lookups (`kernel_handle_lookup_striped`), lock-free DKSH shader reads, native `libmspack` LZX streaming
+  decompression, `plume` CPU/GPU heap reserve protection, fast AArch64 VMX estimates, single-mode FPCR float execution,
+  and verified stack-slot vector forwarding.
 
 ## Build
 

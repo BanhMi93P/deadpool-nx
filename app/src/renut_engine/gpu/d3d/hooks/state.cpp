@@ -18,8 +18,23 @@
 #include "renut_engine/gpu/guest/guest_memory.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // blur-nx (2026-11-10, port 76; its key 213): OcclusionQueriesOn
 #include "renut_engine/gpu/log.h"
+#include "renut_engine/gpu/backend/backend.h"
+#include "renut_engine/gpu/backend/render_thread.h"
+#include "renut_engine/gpu/backend/video.h"
 #include "renut_engine/gpu/render/surfaces.h"  // blur-nx (2026-11-10, port 76; its key 215): NoteSurfaceHeader
+#if defined(PLUME_DEKO3D)
+#include <plume_deko3d.h>
+#endif
+#include <rex/cvar.h>
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
+
+REXCVAR_DEFINE_BOOL(deadpool_occlusion_real, true, "Deadpool/Graphics",
+                    "Answer UE3 D3D9 occlusion queries with real Deko3D DkCounter_SamplesPassed counts when ready "
+                    "(non-blocking; visible until ready)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 using namespace renut::gpu;
 
@@ -364,6 +379,127 @@ bool AnswerOcclusionQuery(u32 query) {
                 "does (blur_renut_occlusion_queries)", query, blocks, kQueryFakeSamples);
   }
   return answered;
+}
+
+namespace {
+constexpr u32 kOcclusionPairs = 4096;
+std::unique_ptr<plume::RenderQueryPool> g_occlusion_pool;
+std::atomic<const volatile uint64_t *> g_occlusion_words{nullptr};
+std::atomic<bool> g_occlusion_pool_asked{false};
+std::mutex g_occlusion_mutex;
+struct OcclusionPair {
+  u32 pair = 0;
+  bool ended = false;
+};
+std::unordered_map<u32, OcclusionPair> g_occlusion_queries;
+u32 g_occlusion_next = 0;
+std::atomic<uint64_t> g_occlusion_counts[4];  // >0 samples, 0 samples (culled), not ready yet, no pair
+
+void OcclusionReportLocked(u32 index) {
+#if defined(PLUME_DEKO3D)
+  if (Video::EnsureCommandListLocked()) {
+    VideoState &s = State();
+    if (s.command_list && g_occlusion_pool)
+      plume::Deko3DReportCounter(s.command_list, g_occlusion_pool.get(), index, 2);  // DkCounter_SamplesPassed
+  }
+#else
+  (void)index;
+#endif
+}
+}  // namespace
+
+bool g_occlusion_query_open = false;
+
+bool RealOcclusionOn() {
+#if defined(PLUME_DEKO3D)
+  static const bool on = REXCVAR_GET(deadpool_occlusion_real) && IsDeko3D();
+  return on;
+#else
+  return false;
+#endif
+}
+
+void NoteOcclusionIssue(u32 query, u32 flags) {
+  if (!RealOcclusionOn())
+    return;
+  const u8 *q = GuestPtr<u8>(query);
+  if (!q || QueryBe(q + 4) != 9 || !(flags & 3u))
+    return;
+  const volatile uint64_t *words = g_occlusion_words.load(std::memory_order_acquire);
+  if (!words) {
+    if (!g_occlusion_pool_asked.exchange(true)) {
+      render_thread::Queue([] {
+        VideoState &s = State();
+        g_occlusion_pool = s.device ? s.device->createQueryPool(kOcclusionPairs * 2) : nullptr;
+#if defined(PLUME_DEKO3D)
+        if (g_occlusion_pool)
+          g_occlusion_words.store(plume::Deko3DQueryPoolWords(g_occlusion_pool.get()), std::memory_order_release);
+#endif
+        RGPU_INFO("[deadpool] occlusion queries: ring of {} report pairs {} (deadpool_occlusion_real)",
+                  kOcclusionPairs, g_occlusion_pool ? "made" : "NOT made");
+      });
+    }
+    return;
+  }
+  u32 index = 0;
+  const bool begin = (flags & 2u) != 0u;
+  {
+    std::lock_guard lock(g_occlusion_mutex);
+    if (begin) {
+      const u32 pair = g_occlusion_next++ % kOcclusionPairs;
+      auto *w = const_cast<uint64_t *>(words) + size_t(pair) * 4;
+      for (int i = 0; i < 4; ++i)
+        __atomic_store_n(&w[i], 0ull, __ATOMIC_RELAXED);
+      g_occlusion_queries[query] = OcclusionPair{pair, false};
+      index = pair * 2;
+    } else {
+      const auto it = g_occlusion_queries.find(query);
+      if (it == g_occlusion_queries.end() || it->second.ended)
+        return;
+      it->second.ended = true;
+      index = it->second.pair * 2 + 1;
+    }
+  }
+  render_thread::Queue([index, begin] {
+    OcclusionReportLocked(index);
+    g_occlusion_query_open = begin;
+  });
+}
+
+u32 OcclusionSamples(u32 query, u32 fallback) {
+  if (!RealOcclusionOn())
+    return fallback;
+  const volatile uint64_t *words = g_occlusion_words.load(std::memory_order_acquire);
+  u32 pair = 0;
+  bool have = false;
+  {
+    std::lock_guard lock(g_occlusion_mutex);
+    const auto it = g_occlusion_queries.find(query);
+    if (it != g_occlusion_queries.end() && it->second.ended) {
+      pair = it->second.pair;
+      have = true;
+    }
+  }
+  u32 samples = fallback;
+  if (!have || !words) {
+    g_occlusion_counts[3].fetch_add(1, std::memory_order_relaxed);
+  } else {
+    const volatile uint64_t *w = words + size_t(pair) * 4;
+    if (w[1] && w[3]) {
+      const uint64_t a = w[0], b = w[2];
+      samples = b >= a ? u32(std::min<uint64_t>(b - a, 0xFFFFFFFFull)) : fallback;
+      g_occlusion_counts[samples ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
+    } else {
+      g_occlusion_counts[2].fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  static std::atomic<uint32_t> calls{0};
+  if ((calls.fetch_add(1, std::memory_order_relaxed) + 1) % 5000 == 0)
+    RGPU_INFO("[deadpool] occlusion queries (deadpool_occlusion_real): {} answered ({} culled [0 samples]), "
+              "{} not ready yet (visible), {} no pair (visible)",
+              g_occlusion_counts[0].load() + g_occlusion_counts[1].load(), g_occlusion_counts[1].load(),
+              g_occlusion_counts[2].load(), g_occlusion_counts[3].load());
+  return samples;
 }
 }  // namespace renut::gpu::native
 

@@ -4748,6 +4748,33 @@ Native(PPCContext &__restrict ctx, uint8_t *base, [[maybe_unused]] S &s) {
       }
     }
 #endif
+  } else if (out_ch == 2 && in_ch == 4) {
+#if defined(__aarch64__)
+    float32x2_t col[4];
+    for (uint32_t i = 0; i < 4u; ++i)
+      col[i] = float32x2_t{g[0][i], g[1][i]};
+    for (uint32_t f = 0; f < nsamples; ++f, po += 8u, pi += 16u) {
+      const float32x4_t in0 = audio_dsp::LoadF4BE(pi);
+      float32x2_t a = vmul_laneq_f32(col[0], in0, 0);
+      a = vfma_laneq_f32(a, col[1], in0, 1);
+      a = vfma_laneq_f32(a, col[2], in0, 2);
+      a = vfma_laneq_f32(a, col[3], in0, 3);
+      audio_dsp::StoreF2BE(po, vadd_f32(a, audio_dsp::LoadF2BE(po)));
+    }
+#else
+    for (uint32_t f = 0; f < nsamples; ++f, po += 8u, pi += 16u) {
+      float x[4];
+      for (uint32_t i = 0; i < 4u; ++i)
+        x[i] = audio_filter::LoadF(pi + 4u * i);
+      for (uint32_t o = 0; o < 2u; ++o) {
+        float acc = x[0] * g[o][0];
+        for (uint32_t i = 1; i < 4u; ++i)
+          acc = std::fmaf(x[i], g[o][i], acc);
+        audio_filter::StoreF(po + 4u * o,
+                             acc + audio_filter::LoadF(po + 4u * o));
+      }
+    }
+#endif
   } else {
     for (uint32_t f = 0; f < nsamples; ++f, po += 4u * u_out, pi += 4u * u_in) {
       float x[8];
