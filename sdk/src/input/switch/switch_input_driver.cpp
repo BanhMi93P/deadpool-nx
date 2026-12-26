@@ -74,6 +74,33 @@ REX_INPUT_MAP_CVARS(p3, "Player 3");
 REX_INPUT_MAP_CVARS(p4, "Player 4");
 #undef REX_INPUT_MAP_CVARS
 
+// blur-nx (2026-11-18, the user: "add an option to the config please exposed to the user to change the button config
+// combo to open the menu"): the game menu's buttons (DispatchMenuShortcuts), and the gate in Poll follows them.
+REXCVAR_DEFINE_STRING(input_menu_combo, "A+B+X+Y+L+R", "Input",
+                      "The Switch buttons that open the game menu, held together: two or more of A B X Y L R ZL ZR PLUS "
+                      "MINUS LSTICK RSTICK UP DOWN LEFT RIGHT SL SR, joined by + (for example \"L+R+MINUS\"). A name "
+                      "not known, or a single button, keeps A+B+X+Y+L+R. While two or more of its L, R, ZL and ZR are "
+                      "held, its other buttons do not reach the game");
+// Port 560/715 (renut_nx_ultimate_base): legacy SDK dev windows on L+R+D-pad and L+R+ZL off by default.
+REXCVAR_DEFINE_BOOL(input_lr_dpad_menus, false, "Input",
+                    "L+R with a D-pad direction opens the SDK's developer windows (debug overlay, settings, log, "
+                    "achievements; development). false (the default): they do not open; the game menu's combo opens "
+                    "the game menu")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(input_lr_zl_ab_lap, false, "Input",
+                    "L+R+ZL starts the GPU A/B test lap (development). false (the default): L+R+ZL goes to the game only")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(input_lr_zr_controllers, true, "Input",
+                    "L+R+ZR (ZR let go) opens the system's controller applet. false: L+R+ZR goes to the game only")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(input_achievements_zl_zr_right, false, "Input",
+                    "ZL+ZR+Right opens the achievements list (F7), once per press; the buttons still reach the game")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(asura_input_menu_combo_whole_hidden, true, "Input",
+                    "While every button of input_menu_combo is held, none of them reach the game (asura-nx). false: "
+                    "only the shoulder rule (two or more of L, R, ZL, ZR held first), as before. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 // Single Joy-Cons (one per player, for multiplayer) are held sideways: the system is told so (it then turns the
 // stick for that grip), and the four buttons under the player's right thumb become the face buttons. SL and SR are
 // the triggers (ZL / ZR), the minus or plus button is Start, the stick is the left
@@ -131,6 +158,7 @@ struct ButtonTable {
   std::array<uint64_t, 16> buttons{};  // per XInput button bit (X_INPUT_GAMEPAD_*: bit i)
   uint64_t left_trigger = 0, right_trigger = 0;
 };
+std::mutex g_tables_mutex;
 std::array<std::array<ButtonTable, 2>, 4> g_tables;  // [player 1 to 4][0 by letter, 1 by position]
 
 constexpr int BitIndex(uint16_t bit) { return std::countr_zero(bit); }
@@ -186,7 +214,8 @@ bool ParseButtonList(const char* cvar, const std::string& list, uint64_t& out) {
 }
 
 void BuildButtonTables() {
-  for (auto& player : g_tables) {
+  std::array<std::array<ButtonTable, 2>, 4> tables{};
+  for (auto& player : tables) {
     for (int layout = 0; layout < 2; ++layout) {
       ButtonTable& t = player[layout];
       t = {};
@@ -237,12 +266,12 @@ void BuildButtonTables() {
   const Override overrides[4][16] = {REX_INPUT_OVERRIDES(p1), REX_INPUT_OVERRIDES(p2), REX_INPUT_OVERRIDES(p3),
                                      REX_INPUT_OVERRIDES(p4)};
 #undef REX_INPUT_OVERRIDES
-  for (size_t player = 0; player < g_tables.size(); ++player) {
+  for (size_t player = 0; player < tables.size(); ++player) {
     for (const Override& o : overrides[player]) {
       if (o.value.empty()) continue;
       uint64_t mask = 0;
       if (!ParseButtonList(o.name, o.value, mask)) continue;
-      for (ButtonTable& t : g_tables[player]) {
+      for (ButtonTable& t : tables[player]) {
         if (o.bit == -1) t.left_trigger = mask;
         else if (o.bit == -2) t.right_trigger = mask;
         else t.buttons[o.bit] = mask;
@@ -250,6 +279,34 @@ void BuildButtonTables() {
       REXLOG_INFO("{} = {}", o.name, o.value);
     }
   }
+  std::lock_guard<std::mutex> lock(g_tables_mutex);
+  g_tables = tables;
+}
+
+// blur-nx (2026-11-18): the game menu's buttons (input_menu_combo; SetGameMenuCombo): 0 until Setup sets them.
+std::atomic<uint64_t> g_game_menu_combo{0};
+
+uint64_t ParseMenuCombo(const std::string& text) {
+  uint64_t mask = 0;
+  std::string token;
+  int count = 0;
+  bool bad = false;
+  auto flush = [&]() {
+    if (token.empty()) return;
+    uint64_t m = 0;
+    if (!SwitchButtonByName(token, m) || m == 0) bad = true;
+    mask |= m;
+    ++count;
+    token.clear();
+  };
+  for (char c : text) {
+    if (c == '+' || c == ',' || c == ' ' || c == '\t')
+      flush();
+    else
+      token += c;
+  }
+  flush();
+  return bad || count < 2 || std::popcount(mask) < 2 ? 0 : mask;
 }
 
 // The presses of a single Joy-Con held sideways, as a two-handed controller reports the same places (the right face
@@ -402,6 +459,7 @@ struct SwitchInputDriver::Slot {
    * See DispatchMenuShortcuts.
    */
   uint64_t menu_shortcuts = 0;
+  uint64_t trigger_seen = 0;
 
   // Keystroke synthesis, per pad rather than per guest user.
   uint64_t key_buttons = 0;
@@ -618,6 +676,11 @@ X_STATUS SwitchInputDriver::Setup() {
     slots_[i] = std::move(slot);
   }
   BuildButtonTables();
+  if (!SetGameMenuCombo(REXCVAR_GET(input_menu_combo))) {
+    REXLOG_WARN("input_menu_combo = \"{}\": not two or more known buttons; A+B+X+Y+L+R",
+                REXCVAR_GET(input_menu_combo));
+    SetGameMenuCombo("A+B+X+Y+L+R");
+  }
   hidPermitVibration(true);
   initialized_ = true;
   return X_STATUS_SUCCESS;
@@ -803,9 +866,23 @@ void SwitchInputDriver::Poll(size_t index) {
     RouteRecording(held, left, right);
   }
   DispatchMenuShortcuts(slot, held);
+  // blur-nx (2026-11-18): the game menu's buttons (input_menu_combo, A+B+X+Y+L+R by default).
+  {
+    constexpr uint64_t kHeldFirst = HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR;
+    const uint64_t combo = g_game_menu_combo.load(std::memory_order_relaxed);
+    static const bool whole_hidden = REXCVAR_GET(asura_input_menu_combo_whole_hidden);
+    if (whole_hidden && combo != 0 && (held & combo) == combo)
+      held &= ~combo;
+    const uint64_t first = combo & kHeldFirst;
+    if (std::popcount(first) >= 2 && (held & first) == first)
+      held &= ~(combo & ~first);
+  }
   X_INPUT_GAMEPAD gamepad{};
-  const ButtonTable& table = g_tables[slot.ordinal < g_tables.size() ? slot.ordinal : 0]
-                                     [REXCVAR_GET(input_xbox_layout) ? 1 : 0];
+  ButtonTable table;
+  {
+    std::lock_guard<std::mutex> lock(g_tables_mutex);
+    table = g_tables[slot.ordinal < g_tables.size() ? slot.ordinal : 0][REXCVAR_GET(input_xbox_layout) ? 1 : 0];
+  }
   uint16_t buttons = 0;
   for (int i = 0; i < 16; ++i) {
     if (held & table.buttons[i]) {
@@ -833,11 +910,6 @@ void SwitchInputDriver::Poll(size_t index) {
         buttons & ~(X_INPUT_GAMEPAD_LEFT_SHOULDER | X_INPUT_GAMEPAD_RIGHT_SHOULDER));
     gamepad.thumb_rx = static_cast<int16_t>(0);
     gamepad.thumb_ry = static_cast<int16_t>(0);
-  }
-  constexpr uint64_t kGameMenuChord = HidNpadButton_Plus | HidNpadButton_Minus;
-  if ((held & kGameMenuChord) == kGameMenuChord) {
-    gamepad.buttons = static_cast<uint16_t>(
-        uint16_t(gamepad.buttons) & ~(X_INPUT_GAMEPAD_START | X_INPUT_GAMEPAD_BACK));
   }
 
   if (std::memcmp(&gamepad, &slot.state.gamepad, sizeof(gamepad)) != 0) {
@@ -882,10 +954,17 @@ void SwitchInputDriver::DispatchMenuShortcuts(Slot& slot, uint64_t held) {
       {HidNpadButton_Left, rex::ui::VirtualKey::kF7},
   };
 
+  const uint64_t game_menu_combo = g_game_menu_combo.load(std::memory_order_relaxed);
+  auto game_menus = [game_menu_combo](uint64_t buttons) {
+    return game_menu_combo != 0 && (buttons & ~game_menu_combo) == 0;
+  };
+
   const bool modifier = (held & kModifier) == kModifier;
+  static const bool lr_dpad_menus = REXCVAR_GET(input_lr_dpad_menus);
   for (size_t i = 0; i < std::size(kShortcuts); ++i) {
     const uint64_t bit = uint64_t(1) << i;
-    const bool now = modifier && (held & kShortcuts[i].button) != 0;
+    const bool now = lr_dpad_menus && modifier && (held & kShortcuts[i].button) != 0 &&
+                     !game_menus(kModifier | kShortcuts[i].button);
     const bool before = (slot.menu_shortcuts & bit) != 0;
     if (now && !before) {
       /*
@@ -908,56 +987,79 @@ void SwitchInputDriver::DispatchMenuShortcuts(Slot& slot, uint64_t held) {
     slot.menu_shortcuts = now ? (slot.menu_shortcuts | bit) : (slot.menu_shortcuts & ~bit);
   }
 
-  /*
-   * L+R+ZL starts the A/B test lap (switch_perf.cpp). It sends no key to the
-   * game: it talks directly to the profiler. It is kept apart from the loop
-   * above because that one translates buttons into keys and this is not a key.
-   */
-  const uint64_t kBitAb = uint64_t(1) << 8;
-  const bool ab_now = modifier && (held & HidNpadButton_ZL) != 0;
-  const bool ab_before = (slot.menu_shortcuts & kBitAb) != 0;
-  if (ab_now && !ab_before) {
-    RexSwitchPerfToggleAb();
-    REXLOG_INFO("menu shortcut: GPU A/B tests");
+  // Port 621: optional ZL+ZR+Right achievements shortcut when input_lr_dpad_menus = false.
+  static const bool achievements_combo = REXCVAR_GET(input_achievements_zl_zr_right);
+  if (achievements_combo) {
+    const uint64_t kBitAchievements = uint64_t(1) << 21;
+    constexpr uint64_t kAchievements = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Right;
+    const bool now = (held & kAchievements) == kAchievements && !game_menus(kAchievements);
+    const bool before = (slot.menu_shortcuts & kBitAchievements) != 0;
+    if (now && !before) {
+      auto press = [] {
+        rex::ui::KeyEvent keystroke(nullptr, rex::ui::VirtualKey::kF7, 1, false, false, false, false, false);
+        rex::ui::ProcessKeyEvent(keystroke);
+      };
+      rex::ui::Window* const window = window_ui_.load(std::memory_order_acquire);
+      if (!window || !window->app_context().CallInUIThread(press)) {
+        press();
+      }
+      REXLOG_INFO("menu shortcut: achievements (ZL+ZR+Right)");
+    }
+    slot.menu_shortcuts = now ? (slot.menu_shortcuts | kBitAchievements) : (slot.menu_shortcuts & ~kBitAchievements);
   }
-  slot.menu_shortcuts = ab_now ? (slot.menu_shortcuts | kBitAb)
-                                 : (slot.menu_shortcuts & ~kBitAb);
 
-  /*
-   * L+R+ZR opens the system's controller applet: connect a second controller, change the player order, or split a
-   * Joy-Con pair into two sideways Joy-Cons for two players. On the UI thread, like the menus (it blocks until the
-   * player closes it).
-   */
-  const uint64_t kBitApplet = uint64_t(1) << 9;
-  const bool applet_now = modifier && (held & HidNpadButton_ZR) != 0;
-  const bool applet_before = (slot.menu_shortcuts & kBitApplet) != 0;
-  if (applet_now && !applet_before) {
-    REXLOG_INFO("menu shortcut: controllers");
-    auto show = [this] { ShowControllerApplet(); };
-    rex::ui::Window* const window = window_ui_.load(std::memory_order_acquire);
-    if (!window || !window->app_context().CallInUIThread(show)) {
-      show();
+  // Port 206 / 621 / 807: trigger shortcuts fire on release only when the other trigger was not pressed.
+  constexpr uint64_t kTriggers = HidNpadButton_ZL | HidNpadButton_ZR;
+  const uint64_t triggers = held & kTriggers;
+  if (modifier) slot.trigger_seen |= triggers;
+  if (!triggers && slot.trigger_seen) {
+    const uint64_t seen = slot.trigger_seen;
+    slot.trigger_seen = 0;
+    static const bool ab_lap = REXCVAR_GET(input_lr_zl_ab_lap);
+    if (game_menus(kModifier | seen)) {
+      REXLOG_INFO("menu shortcut: none (L+R and the triggers held are in input_menu_combo: the game menu's)");
+    } else if (seen == HidNpadButton_ZL && !ab_lap) {
+      // development tool disabled by default
+    } else if (seen == HidNpadButton_ZL) {
+      RexSwitchPerfToggleAb();
+      REXLOG_INFO("menu shortcut: GPU A/B tests");
+    } else if (seen == HidNpadButton_ZR && !REXCVAR_GET(input_lr_zr_controllers)) {
+      // disabled by config
+    } else if (seen == HidNpadButton_ZR) {
+      REXLOG_INFO("menu shortcut: controllers");
+      auto show = [this] { ShowControllerApplet(); };
+      rex::ui::Window* const window = window_ui_.load(std::memory_order_acquire);
+      if (!window || !window->app_context().CallInUIThread(show)) {
+        show();
+      }
+    } else {
+      REXLOG_INFO("menu shortcut: none (L+R+ZL+ZR goes to the game)");
     }
   }
-  slot.menu_shortcuts = applet_now ? (slot.menu_shortcuts | kBitApplet) : (slot.menu_shortcuts & ~kBitApplet);
 
-  // Plus + Minus opens the quick in-game diagnostic menu (GameMenuDialog, F6).
+  // blur-nx (2026-11-18): input_menu_combo (A+B+X+Y+L+R by default) opens the game menu (F8 bind).
   const uint64_t kBitGameMenu = uint64_t(1) << 10;
-  const bool menu_now = (held & (HidNpadButton_Plus | HidNpadButton_Minus)) ==
-                        (HidNpadButton_Plus | HidNpadButton_Minus);
-  const bool menu_before = (slot.menu_shortcuts & kBitGameMenu) != 0;
-  if (menu_now && !menu_before) {
+  const bool game_menu_now = game_menu_combo != 0 && (held & game_menu_combo) == game_menu_combo;
+  const bool game_menu_before = (slot.menu_shortcuts & kBitGameMenu) != 0;
+  static std::atomic<int64_t> game_menu_last_ms{INT64_MIN / 2};
+  const int64_t game_menu_now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch())
+                                       .count();
+  int64_t game_menu_prev_ms = game_menu_last_ms.load(std::memory_order_relaxed);
+  if (game_menu_now && !game_menu_before && game_menu_now_ms - game_menu_prev_ms >= 500 &&
+      game_menu_last_ms.compare_exchange_strong(game_menu_prev_ms, game_menu_now_ms, std::memory_order_relaxed)) {
     auto press = [] {
-      rex::ui::KeyEvent keystroke(nullptr, rex::ui::VirtualKey::kF6, 1, false, false, false, false, false);
+      rex::ui::KeyEvent keystroke(nullptr, rex::ui::VirtualKey::kF8, 1, false, false, false, false, false);
       rex::ui::ProcessKeyEvent(keystroke);
     };
     rex::ui::Window* const window = window_ui_.load(std::memory_order_acquire);
     if (!window || !window->app_context().CallInUIThread(press)) {
       press();
     }
-    REXLOG_INFO("menu shortcut: game menu (+ & -)");
+    REXLOG_INFO("menu shortcut: the game menu (input_menu_combo)");
   }
-  slot.menu_shortcuts = menu_now ? (slot.menu_shortcuts | kBitGameMenu) : (slot.menu_shortcuts & ~kBitGameMenu);
+  slot.menu_shortcuts =
+      game_menu_now ? (slot.menu_shortcuts | kBitGameMenu) : (slot.menu_shortcuts & ~kBitGameMenu);
 }
 
 void SwitchInputDriver::ShowControllerApplet() {
@@ -1275,6 +1377,19 @@ X_RESULT SwitchInputDriver::GetDeviceKeystroke(DeviceId id, uint32_t flags,
     }
   }
   return X_ERROR_EMPTY;
+}
+
+// blur-nx (2026-11-18, the game menu): the button maps built again from input_p1_* ... input_p4_* (set them first).
+void RebuildButtonMaps() { BuildButtonTables(); }
+
+// blur-nx (2026-11-18): the game menu's buttons from now on (input_menu_combo's form); false (nothing changed) when the
+// text is not two or more known buttons.
+bool SetGameMenuCombo(const std::string& text) {
+  const uint64_t mask = ParseMenuCombo(text);
+  if (mask == 0) return false;
+  g_game_menu_combo.store(mask, std::memory_order_relaxed);
+  REXLOG_INFO("game menu buttons: {}", text);
+  return true;
 }
 
 }  // namespace rex::input::nx

@@ -49,6 +49,12 @@ pgo/*
 pgo-inplace/*
 !pgo-inplace/*.gcda
 
+# LSFG user files (never commit Lossless.dll or compiled .dksh caches)
+/lsfg/
+Lossless.dll
+lsfgdump/
+/framegen/
+
 # Local workspace & build artifacts (never commit)
 .superpowers/
 .vscode/
@@ -65,5 +71,5 @@ perf_summary.txt
 tools/create_backup*.py
 **/.gradle/
 DLC/
-!to-do/
+\!to-do/
 

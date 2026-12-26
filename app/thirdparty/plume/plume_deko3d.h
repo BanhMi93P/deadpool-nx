@@ -747,6 +747,7 @@ namespace plume {
             bool async = false;
             bool cached = false;  // banjo-nx (2026-10-23): read from the cache file, not compiled (asyncCacheReads)
             bool drawWaits = false;  // banjo-nx (2026-10-23): blocking, and the waiting thread draws (the game stops)
+            bool rawCompute = false; // LSFG on-Switch compute shader compile through plume's single uam thread
             bool background = false;  // asked by a thread that does not draw (Deko3DSetBackgroundThread): queued last
             Deko3DVariantRequest request;  // the text is made from it on the uam thread, one at a time
             std::string ownSource;
@@ -864,6 +865,7 @@ namespace plume {
         // Queues the request once (false: a background thread's, and their cap reached). compileMutex not held.
         bool queueAsync(const Deko3DVariantRequest &request, bool background, bool cached = false);
         bool compile(DkStage stage, const std::string &source, std::vector<uint8_t> &dksh, std::string &log);
+        bool compileRawCompute(const std::string &source, std::vector<uint8_t> &dksh, std::string &log, bool throttle);
         void finishAsync(CompileJob *job);
         // banjo-nx (2026-10-21): Deko3DRefreshPipeline's work; true while a stage still waits.
         bool refreshPipeline(Deko3DGraphicsPipeline *p, bool &changed);
@@ -1094,6 +1096,8 @@ namespace plume {
         // ssasr-nx (2026-12-01, Port 479): whether the swapchain's colour images are made with hardware compression
         // (true, as before) or without: dkQueuePresentImage decompresses a compressed one at every present.
         bool swapchainCompression = true;
+        // LSFG (Port 750): maxConcurrentComputeJobs for Deko3D queue (0 = libdeko3d default).
+        uint32_t maxComputeJobs = 0;
         bool depthCompression = false;
         bool zcull = false;
         // sasrt-nx (2026-11-11, port 82; its GPU list's row 2; UNTESTED), sasrt_gpu_precise_stencil_write: a pipeline's
@@ -1278,4 +1282,6 @@ namespace plume {
     // preciseStencilWrite dropped (the old rule marked them), since the start.
     extern std::atomic<uint64_t> g_deko3dPreciseStencilSaved;
     inline const Deko3DOptions &Deko3DGetOptions() { return g_deko3dOptions; }
+    // LSFG on-Switch compute shader compile routed through plume's single uam thread (Mesa/uam is not reentrant).
+    bool Deko3DCompileCompute(const std::string &glsl, std::vector<uint8_t> &dksh, std::string &log, bool throttle);
 };

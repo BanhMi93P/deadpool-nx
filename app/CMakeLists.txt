@@ -185,7 +185,7 @@ set(RENUT_SOURCES
 	src/renut_engine/FPS.cpp
     # CPU/GPU profiler ported from UnleashedRecomp-NX (see src/profiler/profiler.h).
     src/profiler/profiler.cpp
-    src/renut_engine/overlays/game_menu.cpp
+    src/game_menu.cpp  # blur-nx (2026-11-18): upstream game menu (A+B+X+Y+L+R on Switch, F8 on PC)
     # Native renderer (from masseffect-nx, itself derived from nfsmw-nx): reads the game's PM4 ring and draws with
     # Vulkan instead of the emulated Xenos GPU. On with masseffect_renderer_native = true. docs/native-renderer-plan.md.
     src/me/me_native_system.cpp
@@ -636,6 +636,48 @@ foreach(_banjo_target renut_recomp renut)
 endforeach()
 message(STATUS "banjo: sa2-nx's CPU rounds: definitions '${_banjo_round_definitions}'")
 
+# LSFG frame generation (lsfg-deko3d + SPIRV-Cross + on-Switch DXBC/SPIR-V/uam compiler).
+# Uses plume_deko3d's single uam compileThread (plume::Deko3DCompileCompute).
+# Kept outside LTO/PGO for lsfg_deko3d and spirv_cross_lsfg; lsfg_present.cpp is in banjo_renut_gpu.
+if(REXGLUE_PLATFORM_SWITCH AND BANJO_RENUT_RENDERER)
+    set(_lsfg_dir "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/lsfg-deko3d")
+    add_library(lsfg_deko3d STATIC
+        "${_lsfg_dir}/src/binding.cpp" "${_lsfg_dir}/src/cache_format.cpp" "${_lsfg_dir}/src/cache_load.cpp"
+        "${_lsfg_dir}/src/cache_store.cpp" "${_lsfg_dir}/src/dksh.cpp" "${_lsfg_dir}/src/error.cpp"
+        "${_lsfg_dir}/src/image_graph.cpp" "${_lsfg_dir}/src/layout.cpp" "${_lsfg_dir}/src/pe_resources.cpp"
+        "${_lsfg_dir}/src/schedule.cpp" "${_lsfg_dir}/src/sha256.cpp" "${_lsfg_dir}/src/shader_set.cpp"
+        "${_lsfg_dir}/src/spirv_module.cpp")
+    target_include_directories(lsfg_deko3d PUBLIC "${_lsfg_dir}/include")
+    target_compile_features(lsfg_deko3d PUBLIC cxx_std_20)
+    target_compile_options(lsfg_deko3d PRIVATE -O2 -fno-rtti -fno-exceptions)
+
+    set(_sc_dir "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/spirv-cross")
+    add_library(spirv_cross_lsfg STATIC
+        "${_sc_dir}/spirv_cross.cpp"
+        "${_sc_dir}/spirv_parser.cpp"
+        "${_sc_dir}/spirv_cross_parsed_ir.cpp"
+        "${_sc_dir}/spirv_cfg.cpp"
+        "${_sc_dir}/spirv_glsl.cpp")
+    target_include_directories(spirv_cross_lsfg PUBLIC "${_sc_dir}")
+    target_compile_features(spirv_cross_lsfg PUBLIC cxx_std_17)
+    target_compile_options(spirv_cross_lsfg PRIVATE -O2 -fexceptions -fno-rtti -w)
+
+    target_sources(banjo_renut_gpu PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_present.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_dxbc.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_translate.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_prepare_renut.cpp")
+    set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_translate.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_present.cpp"
+        PROPERTIES COMPILE_OPTIONS "-fexceptions")
+    target_link_libraries(banjo_renut_gpu PRIVATE lsfg_deko3d spirv_cross_lsfg)
+    target_link_libraries(renut PRIVATE "$<LINK_ONLY:lsfg_deko3d>" "$<LINK_ONLY:spirv_cross_lsfg>")
+    target_compile_definitions(banjo_renut_gpu PRIVATE RENUT_LSFG=1)
+    target_compile_definitions(renut PRIVATE RENUT_LSFG=1)
+    message(STATUS "lsfg: lsfg-deko3d + spirv_cross_lsfg enabled (Switch)")
+endif()
+
 # banjo-nx (2026-10-21, the user's request): link-time and profile-guided optimisation of the Switch build, from
 # sa2-nx (its app/CMakeLists.txt and docs/enhancements.md, "Link-time optimisation of a recompiled program"). Both OFF
 # in the everyday build folder (app/out/switch): a release is built in folders of its own (docs/pgo-lto.md).
@@ -732,6 +774,9 @@ if(REXGLUE_PLATFORM_SWITCH)
             set_property(SOURCE ${_banjo_sdk_no_lto} TARGET_DIRECTORY rexcore rexui APPEND PROPERTY COMPILE_OPTIONS
                          -fno-lto)
         endif()
+        # GCC 16 lto-wrapper drops -Wa,-I<dir>, so .incbin "boot_sec.bin" must stay out of LTO.
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/boot_sec_payload.cpp" APPEND PROPERTY COMPILE_OPTIONS
+                     -fno-lto)
         message(STATUS "banjo: Switch LTO (${BANJO_SWITCH_LTO_JOBS} jobs)")
     endif()
     get_filename_component(_banjo_pgo_dir "${_banjo_pgo_profile}" ABSOLUTE)
@@ -839,6 +884,21 @@ target_sources(renut PRIVATE
 # Precompiled SPIR-V of the SDK presenter (vulkan_spirv/guest_output_*): the native renderer draws the game
 # image into the presenter output with it.
 target_include_directories(renut PRIVATE "${REXSDK_DIR}/src/ui/shaders")
+# blur-nx (2026-11-18, the game menu's font option): Dear ImGui's misc/fonts as byte arrays (game_menu_fonts.h).
+set(_blur_menu_fonts_dir "${REXSDK_DIR}/thirdparty/imgui/misc/fonts")
+set(_blur_menu_fonts_text "// Made by app/CMakeLists.txt from ${_blur_menu_fonts_dir} (do not edit).\n#pragma once\n")
+foreach(_pair "kMenuFontProggyTiny:ProggyTiny.ttf" "kMenuFontRoboto:Roboto-Medium.ttf" "kMenuFontKarla:Karla-Regular.ttf"
+              "kMenuFontCousine:Cousine-Regular.ttf")
+    string(REPLACE ":" ";" _parts "${_pair}")
+    list(GET _parts 0 _var)
+    list(GET _parts 1 _file)
+    file(READ "${_blur_menu_fonts_dir}/${_file}" _hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _hex "${_hex}")
+    string(APPEND _blur_menu_fonts_text "alignas(4) static const unsigned char ${_var}[] = {${_hex}};\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_blur_menu_fonts_dir}/${_file}")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/game_menu_fonts/game_menu_fonts.h" "${_blur_menu_fonts_text}")
+target_include_directories(renut PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/game_menu_fonts")
 
 foreach(_dep imgui xxhash renderdoc)
     if(TARGET ${_dep})

@@ -59,6 +59,10 @@ REXCVAR_DEFINE_BOOL(renut_dksh_unlocked_reads, true, "Banjo/Enhancements",
                     "deko3d: a DKSH cache record is read through the thread's own read-only handle of the cache file, "
                     "with the cache's lock held only to find the record. false: read under the lock, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(renut_lsfg_compute_jobs, 512, "Renut",
+                     "LSFG: max concurrent compute jobs in Deko3D queue (128-4096)")
+    .range(128, 4096)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 #include <atomic>
 
@@ -543,6 +547,7 @@ void InstallShaderCache() {
   // banjo-nx (2026-10-18, GPU bandwidth): depth compression and Zcull, which the device and its textures take.
   plume::Deko3DOptions options;
   options.swapchainCompression = !REXCVAR_GET(ssasr_present_uncompressed);  // ssasr-nx (2026-12-01, Port 479)
+  options.maxComputeJobs = uint32_t(std::clamp(REXCVAR_GET(renut_lsfg_compute_jobs), 128, 4096));
   options.depthCompression = Deko3DDepthCompressionOn();
   options.zcull = Deko3DZcullOn();
   options.msaaPositions = Deko3DMsaaPositionsOn();  // 2026-10-30, from sasrt-nx

@@ -8,6 +8,7 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/ppc.h>
+#include <rex/system/flags.h>
 
 #include <algorithm>
 #include <atomic>
@@ -47,19 +48,49 @@ REXCVAR_DEFINE_BOOL(disable_msaa, false, "Katamari/Graphics",
 
 // The frame cap (renut_engine/frameHooks.cpp's limiter, not built here because of its N&B hooks).
 REXCVAR_DEFINE_STRING(frame_cap, "Off", "Katamari/Performance",
-                      "Frame rate cap: Off (the game's own, uncapped as on the Xbox 360) or a number of frames a second")
+                      "Frame rate cap: Off (the game's own, uncapped as on the Xbox 360), Game, or a number of frames a second")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+namespace {
+int FrameCapSetting() {
+  const std::string &v = REXCVAR_GET(frame_cap);
+  if (v == "Game" || v == "game")
+    return -1;
+  return v.empty() || v == "Off" ? 0 : std::atoi(v.c_str());
+}
+std::atomic<int> g_game_interval_fps{0};
+std::atomic<int> g_frame_cap_live{-1};
+}  // namespace
+
+void BlurSetFrameCapLive(int fps) {
+  g_frame_cap_live.store(fps == -2 ? -2 : fps < 0 ? 0 : fps, std::memory_order_relaxed);
+}
+
+int BlurFrameCapNow() {
+  const int live = g_frame_cap_live.load(std::memory_order_relaxed);
+  if (live >= 0)
+    return live;
+  const int setting = live == -2 ? -1 : FrameCapSetting();
+  return setting < 0 ? g_game_interval_fps.load(std::memory_order_relaxed) : setting;
+}
 
 // katamari-nx (2026-11-02, the user's request: a 30 fps cap in katamari.toml, off by default): renutFrameLimit of
 // renut_engine/frameHooks.cpp, called at the end of the game's Swap (d3d/hooks/device.cpp). With the display's refresh
 // known (the Switch) a frame is released at a refresh plus the measured phase (renut_engine/display_sync.h), else on its
 // own timer; a late frame goes at once. Off, it returns at the first test and starts no thread.
+std::atomic<int> g_renut_lsfg_hold_fps{0};
+
 void renutFrameLimit() {
   using clock = std::chrono::steady_clock;
-  static const int fps = [] {
-    const std::string &v = REXCVAR_GET(frame_cap);
-    return v.empty() || v == "Off" ? 0 : std::atoi(v.c_str());
-  }();
+  static const int configured = FrameCapSetting();
+  const int live = g_frame_cap_live.load(std::memory_order_relaxed);
+  int fps = live >= 0 ? live
+            : (live == -2 || configured < 0) ? g_game_interval_fps.load(std::memory_order_relaxed)
+                                             : configured;
+  if (const int held = g_renut_lsfg_hold_fps.load(std::memory_order_relaxed);
+      held > 0 && (fps <= 0 || fps > held)) {
+    fps = held;
+  }
   // pacman-nx (2026-11-03, pacman_vblank_display_sync, futari-nx's): with no frame cap the display's refresh starts the
   // game's next frame (display_sync.h). The game's speed follows its frames.
   if (fps <= 0) {
@@ -130,10 +161,6 @@ std::atomic<uint64_t> g_banjo_game_frames{0};
 REXCVAR_DEFINE_BOOL(deadpool_perf_log, false, "Katamari/Debug",
                     "Enable comprehensive CPU, GPU, memory, stack-sampling, and workload performance logging")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-
-REXCVAR_DEFINE_STRING(
-    language, "english", "Kernel",
-    "Game language: auto (Switch system language), english, german, french, spanish, or italian");
 
 extern "C" const char* RexAppBuildStamp(void) {
   return "deadpool-nx (" __DATE__ " " __TIME__ ")";

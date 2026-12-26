@@ -21,6 +21,7 @@ input_xbox_layout = false
 input_joycon_sideways = true
 # With it, a single Joy-Con's stick is turned for the sideways grip.
 input_joycon_sideways_stick = true
+input_menu_combo = "PLUS+MINUS"
 
 # Detailed CPU / GPU / RAM performance diagnostics in logs/ and logs/rex/.
 # deadpool_perf_log = true

@@ -278,5 +278,14 @@ deadpool_physx_max_dt = 0.033334
 deadpool_physx_max_substeps = 1
 deadpool_physx_min_timestep = 0.033333
 
+# LSFG frame generation defaults (off by default; toggle in + & - menu)
+renut_lsfg_mode = 0
+renut_lsfg_performance = true
+renut_lsfg_flow = 4
+renut_lsfg_height_handheld = 540
+renut_lsfg_height_docked = 720
+renut_lsfg_compute_jobs = 512
+renut_lsfg_low_latency = true
+
 license_mask = 1
 deadpool_perf_log = false

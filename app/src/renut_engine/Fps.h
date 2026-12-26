@@ -5,6 +5,9 @@
 #include "imgui.h"
 #include "renut_engine/overlays/app_imgui.h"  // renut-ultimate (port 66)
 #include "renut_engine/perf/frame_stats.h"
+#if defined(RENUT_LSFG)
+#include "renut_engine/gpu/backend/lsfg_present.h"
+#endif
 #include <chrono>
 #include <memory>
 #include <vector>
@@ -87,17 +90,30 @@ public:
             return ImVec4(0.2f, 0.6f, 1.0f, 1.0f);
         };
 
+        float lsfgShown = 0.0f;
+        float lsfgReal = 0.0f;
+#if defined(RENUT_LSFG)
+        lsfgShown = renut::gpu::lsfg_present::ShownFps();
+        lsfgReal = renut::gpu::lsfg_present::RealFps();
+#endif
         if (!fpsManager->counters.empty()) {
             for (auto& counter : fpsManager->counters) {
-                float fps = counter->averageFps;
+                float fps = lsfgShown > 0.5f ? lsfgShown : counter->averageFps;
                 ImVec4 color = color_for(fps);
                 ImGui::TextColored(color, "%.0f FPS", fps);
+                if (lsfgShown > 0.5f) {
+                    ImGui::TextColored(ImVec4(0.4f, 0.9f, 1.0f, 1.0f), "LSFG (%.1f real)", lsfgReal);
+                }
                 ImGui::TextColored(color,"cpu: %.1fms", cpuMS);
                 ImGui::TextColored(color,"gpu: %.1fms", gpuMS);
             }
-        } else if (snap.fps > 0.0) {
-            ImVec4 color = color_for(static_cast<float>(snap.fps));
-            ImGui::TextColored(color, "%.1f FPS (%.1f ms)", snap.fps, snap.frame_ms);
+        } else if (snap.fps > 0.0 || lsfgShown > 0.5f) {
+            const float shown = lsfgShown > 0.5f ? lsfgShown : static_cast<float>(snap.fps);
+            ImVec4 color = color_for(shown);
+            ImGui::TextColored(color, "%.1f FPS (%.1f ms)", shown, snap.frame_ms);
+            if (lsfgShown > 0.5f) {
+                ImGui::TextColored(ImVec4(0.4f, 0.9f, 1.0f, 1.0f), "LSFG (%.1f real)", lsfgReal);
+            }
             ImGui::TextColored(color, "cpu: %.1f ms", snap.cpu_ms);
             if (snap.render_thread_known) {
                 ImGui::TextColored(color, "rt:  %.1f ms", snap.render_thread_ms);

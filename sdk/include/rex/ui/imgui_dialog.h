@@ -24,6 +24,13 @@ struct ImGuiIO;
 namespace rex {
 namespace ui {
 
+// blur-nx (2026-11-18, the game menu): while set, the game reads untouched controllers (ReXApp's input gate), whatever
+// the menus' focus: an application's full-screen menu owns every button. Any thread.
+void SetGameInputBlocked(bool blocked);
+bool GameInputBlocked();
+// Port 524 (lp3-nx, 2026-11-25): the blocking menu says it was drawn (each OnDraw).
+void NoteGameInputBlockDrawn();
+
 class ImGuiDialog {
  public:
   virtual ~ImGuiDialog();

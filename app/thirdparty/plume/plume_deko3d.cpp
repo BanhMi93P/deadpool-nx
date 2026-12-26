@@ -1106,7 +1106,7 @@ Deko3DTexture::Deko3DTexture(Deko3DDevice *device,
     flags |= DkImageFlags_UsageRender;
     // Colour targets compressed; depth too with Deko3DOptions::depthCompression
     // (SwitchWakerHD's defaults left it off as not verified).
-    if (!depth || g_deko3dOptions.depthCompression) {
+    if (!(desc.flags & RenderTextureFlag::NO_COMPRESSION) && (!depth || g_deko3dOptions.depthCompression)) {
       flags |= DkImageFlags_HwCompression;
       compressed = true; // sasrt-nx (2026-10-21): Deko3DOptions::depthResolve
     }
@@ -1574,6 +1574,8 @@ uint64_t Deko3DDevice::releaseTargetCacheLocked() {
   return freed;
 }
 
+static std::atomic<Deko3DDevice *> g_activeDevice{nullptr};
+
 Deko3DDevice::Deko3DDevice() { g_imageDevice = this; }
 
 uint64_t Deko3DReleaseEmptyImageChunks() { // sasrt-nx (2026-11-09; port 58):
@@ -1632,6 +1634,8 @@ bool Deko3DDevice::initialize() {
   // a warp (about 8 MB for the GPU's warps).
   qm.perWarpScratchMemorySize = 64u << 10;
   perWarpScratch = qm.perWarpScratchMemorySize;
+  if (g_deko3dOptions.maxComputeJobs)
+    qm.maxConcurrentComputeJobs = std::clamp<uint32_t>(g_deko3dOptions.maxComputeJobs, 128u, 4096u);
   queue = dkQueueCreate(&qm);
   if (!queue) {
     logf("dkQueueCreate failed");
@@ -1688,6 +1692,7 @@ bool Deko3DDevice::initialize() {
   }
   pthread_attr_destroy(&attr);
   pthread_detach(thread);
+  g_activeDevice.store(this, std::memory_order_release);
   logf("device ready: queue with zcull %s, depth targets %scompressed, vertex "
        "shader outputs %s, 1 MB of queue "
        "command memory; uam compile thread started",
@@ -1705,6 +1710,7 @@ static bool g_boostActive = false, g_boostRefused = false;
 static uint64_t g_boostSince = 0;
 
 Deko3DDevice::~Deko3DDevice() {
+  g_activeDevice.store(nullptr, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(
         g_boostMutex); // banjo-nx (2026-10-23): never left in boost mode
@@ -2532,6 +2538,18 @@ void Deko3DDevice::compileWorker() {
       job = compileQueue.front();
       compileQueue.erase(compileQueue.begin());
     }
+    if (job->rawCompute) {
+      uam::Result r = uam::compile(uam::Stage::Compute, job->source->c_str());
+      job->ok = r.ok && !r.dksh.empty();
+      if (job->dksh) *job->dksh = std::move(r.dksh);
+      if (job->log) *job->log = std::move(r.log);
+      {
+        std::lock_guard<std::mutex> lock(compileMutex);
+        job->done = true;
+      }
+      compileDone.notify_all();
+      continue;
+    }
     // banjo-nx (2026-10-23, asyncCacheReads): a variant the cache file holds,
     // read here (the drawing thread went on with the generic variant). No rest
     // after it: it is a read, not a compile.
@@ -2785,6 +2803,52 @@ bool Deko3DDevice::compile(DkStage stage, const std::string &source,
     g_deko3dStats.compileBackgroundWaits++;
   }
   return job.ok;
+}
+
+bool Deko3DDevice::compileRawCompute(const std::string &source,
+                                     std::vector<uint8_t> &dksh,
+                                     std::string &log,
+                                     bool throttle) {
+  dksh.clear();
+  log.clear();
+  CompileJob job;
+  job.stage = DkStage_Compute;
+  job.source = &source;
+  job.dksh = &dksh;
+  job.log = &log;
+  job.rawCompute = true;
+  job.drawWaits = false;
+  {
+    std::lock_guard<std::mutex> lock(compileMutex);
+    if (compileStop || !compilerReady)
+      return false;
+    auto at = std::find_if(compileQueue.begin(), compileQueue.end(),
+                           [](const CompileJob *j) {
+                             return j->async || !j->drawWaits;
+                           });
+    compileQueue.insert(at, &job);
+  }
+  compileWake.notify_one();
+    {
+      std::unique_lock<std::mutex> lock(compileMutex);
+      compileDone.wait(lock, [&] { return job.done || compileStop; });
+    }
+    if (!job.done) {
+      std::lock_guard<std::mutex> lock(compileMutex);
+      auto it = std::find(compileQueue.begin(), compileQueue.end(), &job);
+      if (it != compileQueue.end())
+        compileQueue.erase(it);
+      return false;
+    }
+  if (throttle)
+    svcSleepThread(15000000LL);
+  return job.ok;
+}
+
+bool Deko3DCompileCompute(const std::string &glsl, std::vector<uint8_t> &dksh,
+                          std::string &log, bool throttle) {
+  Deko3DDevice *dev = g_activeDevice.load(std::memory_order_acquire);
+  return dev ? dev->compileRawCompute(glsl, dksh, log, throttle) : false;
 }
 
 // banjo-nx (2026-10-21, asyncVariants): a background compile done (uam thread):

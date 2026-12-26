@@ -35,6 +35,9 @@
 #include "renut_engine/gpu/render/pipeline.h"
 #include "renut_engine/gpu/backend/render_thread.h"
 #include "renut_engine/gpu/backend/video_internal.h"
+#if defined(RENUT_LSFG)
+#include "renut_engine/gpu/backend/lsfg_present.h"
+#endif
 #include "renut_engine/gpu/banjo_renut_tuning.h"
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b): banjo_renut_record_worker
 #include "renut_engine/gpu/render/surfaces.h"  // banjo-nx (2026-10-28): NoteGpuFrameForDynamicResolution
@@ -1144,6 +1147,9 @@ void Video::BeginShutdown() {
   s.shutting_down.store(true, std::memory_order_release);
   StopPipelinePrebuild();
   render_thread::Stop();
+#if defined(RENUT_LSFG)
+  lsfg_present::Drain();
+#endif
   std::lock_guard lock(s.mutex);
   if (s.queue)
     detail::WaitAllSubmitted(s);

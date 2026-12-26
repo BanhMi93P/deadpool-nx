@@ -62,6 +62,13 @@ Catch2 (BSL-1.0).
 Everything needed to rebuild and relink the NRO with a modified version of either library is in this repository and in
 [docs/building.md](docs/building.md).
 
+### LSFG Frame Generation (`RENUT_LSFG`)
+
+- `app/thirdparty/lsfg-deko3d`: **lsfg-deko3d** by PalindromicBreadLoaf — GPL-3.0-or-later (`LICENSE` included in directory).
+- `app/thirdparty/spirv-cross`: **SPIRV-Cross** by KhronosGroup — Apache-2.0 / MIT (`LICENSE` included in directory).
+- `lsfg_present.{h,cpp}`, `lsfg_order.h`, `lsfg_dxbc.{hpp,cpp}`, `lsfg_translate.cpp`, `lsfg_prepare_renut.cpp`: adapted from `blacklight_reswitch` (lemasterxar5), `renut_nx_ultimate_base` (ChanseyIsTheBest), and [nfsmw-nx](https://github.com/StevensND/nfsmw-nx) (StevensND) — GPL-3.0-or-later.
+- `Lossless.dll` and compiled `.dksh` shader caches are **not** distributed with this project; users provide their own legally obtained `Lossless.dll`.
+
 ## The installer page
 
 The installer page is its own repository, [katamari-nx-installer](https://github.com/ChanseyIsTheBest/katamari-nx-installer).

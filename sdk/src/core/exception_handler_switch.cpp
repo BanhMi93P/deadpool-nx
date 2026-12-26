@@ -157,7 +157,13 @@ static_assert(REX_EXC_SLOTS == 8, "the assembly compares against 8 by hand");
  * the frame and the live registers to __nx_exceptiondump, and return from the kernel to
  * RexExceptionReturnEntry on the exception stack with x0 pointing to the dump.
  */
-__asm__(".text\n"
+/*
+ * Place __libnx_exception_entry in .text.unlikely.* (immediately after .crt0 in switch.ld)
+ * and inline the two SVCs so neither crt0's `b __libnx_exception_entry` nor
+ * svcReturnFromException can ever go through an AArch64 >128 MB linker veneer that clobbers
+ * live x16 on exception entry or RexResumeTrap resume (e.g. PGO-generate + LTO builds >128 MB).
+ */
+__asm__(".section .text.unlikely.rex_exc,\"ax\",%progbits\n"
         ".balign 4\n"
         ".global __libnx_exception_entry\n"
         ".type __libnx_exception_entry, %function\n"
@@ -204,7 +210,10 @@ __asm__(".text\n"
         "    mov  x1, #8\n"
         "    mov  w2, wzr\n"
         "    mov  x3, #0\n"
-        "    bl   svcGetInfo\n"
+        "    str  x0, [sp, #-16]!\n"
+        "    svc  #0x29\n"
+        "    ldr  x2, [sp], #16\n"
+        "    str  x1, [x2]\n"
         "    mov  w6, w0\n"
         "    ldr  x7, [sp], #16\n"
         "    ldp  x0,  x1,  [sp], #16\n"
@@ -406,10 +415,11 @@ __asm__(".text\n"
         ".Lrex_exc_abort:\n"
         "    mov  w0, #0xf801\n"
         ".Lrex_exc_end:\n"
-        "    bl   svcReturnFromException\n"
+        "    svc  #0x28\n"
         "    b    .\n"
         ".size __libnx_exception_entry, .-__libnx_exception_entry\n"
         "\n"
+        ".text\n"
         ".balign 4\n"
         ".type RexExceptionReturnEntry, %function\n"
         "RexExceptionReturnEntry:\n"

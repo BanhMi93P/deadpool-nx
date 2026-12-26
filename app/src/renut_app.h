@@ -7,7 +7,8 @@
 #include "renut_engine/overlays/fps_overlay_dialog.h"
 #include "renut_engine/renut_logging.h"
 #include "renut_engine/overlays/renut_logging_overlay.h"
-#include "renut_engine/overlays/game_menu.h"
+#include "game_menu.h"
+#include "renut_engine/perf/frame_stats.h"
 #if !REX_PLATFORM_SWITCH
 #include "renut_engine/overlays/path_setup_wizard.h"
 #include "renut_engine/overlays/mnk_controls_dialog.h"
@@ -115,6 +116,9 @@ public:
     //     rex::cvar::LoadConfig("renut.toml");
     // }
 
+    // blur-nx (2026-11-18): the game menu's fonts (the console's own shared font) in the SDK drawer's atlas.
+    void OnConfigureFonts(ImFontAtlas* atlas) override { blur::AddGameMenuFonts(atlas); }
+
     void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {
 #if BANJO_RENUT_RENDERER
         // katamari-nx (2026-11-01): the app's dialogs draw with the ImGui inside this executable, whose context only
@@ -122,6 +126,15 @@ public:
         // no context at all. The emulated GPU is a reference image: no overlays.
         if (!banjo::renut_gpu::Active()) return;
 #endif
+        // Port 430 (renut_nx_ultimate_base): feed live frame stats into the SDK Debug Overlay (F3 / L+R+Up).
+        SetGuestFrameStats([] {
+            const renut::frame_stats::Snapshot snap = renut::frame_stats::Get();
+            rex::ui::FrameStats f;
+            f.fps = snap.fps;
+            f.frame_time_ms = snap.frame_ms;
+            f.frame_count = snap.fps > 0.0 ? 1 : 0;
+            return f;
+        });
         //drawer->AddDialog(new FpsOverlayDialog(drawer));
         fps_dialog_ = std::make_unique<FpsOverlayDialog>(drawer);
         fps_dialog_->fpsManager = &fpsManager;
@@ -131,9 +144,9 @@ public:
         // CPU/GPU profiler window ported from UnleashedRecomp (F5 / banjo_show_profiler).
         profiler_dialog_ = std::make_unique<ProfilerOverlayDialog>(drawer);
         drawer->AddDialog(profiler_dialog_.get());
-        // Deadpool in-game quick menu (+ & - on Switch, F6 on PC).
-        game_menu_dialog_ = std::make_unique<renut::GameMenuDialog>(drawer, &fpsManager);
-        drawer->AddDialog(game_menu_dialog_.get());
+        // Upstream renut_nx_ultimate_base game menu (A+B+X+Y+L+R on Switch, F8 on PC).
+        game_menu_ = std::make_unique<blur::GameMenuDialog>(
+            drawer, config_path(), [this] { return runtime(); }, [this] { return immediate_drawer(); });
 #if !REX_PLATFORM_SWITCH
         path_wizard_ = new PathSetupWizard(drawer);
         drawer->AddDialog(path_wizard_);
@@ -281,6 +294,13 @@ public:
     }
 
     void OnShutdown() override {
+        // Port 269 (renut_nx_ultimate_base): destroy app dialogs before ImGuiDrawer tears down.
+        game_menu_.reset();
+        profiler_dialog_.reset();
+        fps_dialog_.reset();
+#if !REX_PLATFORM_SWITCH
+        mnk_dialog_.reset();
+#endif
 #if BANJO_RENUT_RENDERER
         if (banjo::renut_gpu::Active()) renut::gpu::ShutdownRenderer();
 #endif
@@ -390,5 +410,5 @@ private:
 #endif
     std::unique_ptr<FpsOverlayDialog> fps_dialog_;
     std::unique_ptr<ProfilerOverlayDialog> profiler_dialog_;
-    std::unique_ptr<renut::GameMenuDialog> game_menu_dialog_;
+    std::unique_ptr<blur::GameMenuDialog> game_menu_;
 };

@@ -36,6 +36,9 @@
 #if defined(PLUME_DEKO3D)
 #include <plume_deko3d.h>  // banjo-nx: banjo_renut_capture_raw's format check
 #endif
+#if defined(RENUT_LSFG)
+#include "renut_engine/gpu/backend/lsfg_present.h"
+#endif
 
 // banjo-nx (2026-10-17, deko3d renderer tests): the captures copy the game's frame texture as it is (4-byte formats only,
 // its channels as BGRA), without the scan-out pass: which of the two a wrong capture comes from.
@@ -94,6 +97,9 @@ void RebuildSwapChain(VideoState &s) {
   // Submit rather than abandon an open list: plume tracks layouts on record.
   if (s.list_open)
     detail::SubmitAndAdvance(s, nullptr, nullptr);
+#if defined(RENUT_LSFG)
+  lsfg_present::Drain();
+#endif
   detail::WaitAllSubmitted(s);
   s.swap_framebuffers.clear();
   if (!s.swap_chain->resize() || !detail::BuildSwapChainTargets(s)) {
@@ -586,6 +592,115 @@ bool DiagTextureImageLocked(PresentImage &out) {
   return true;
 }
 
+#if defined(RENUT_LSFG)
+struct LsfgTarget {
+  std::unique_ptr<plume::RenderTexture> texture;
+  std::unique_ptr<plume::RenderFramebuffer> framebuffer;
+  uint32_t width = 0, height = 0;
+  plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+};
+LsfgTarget g_lsfg_target;
+struct LsfgHistory {
+  std::unique_ptr<plume::RenderTexture> texture[2];
+  std::unique_ptr<plume::RenderFramebuffer> framebuffer[2];
+  uint32_t width = 0, height = 0;
+};
+LsfgHistory g_lsfg_history;
+LsfgTarget g_lsfg_kept[2];
+uint32_t g_lsfg_frame = 0;
+
+void PresentGeneratedLocked(VideoState &s, const PresentImage &image) {
+  const uint32_t out_w = s.swap_chain->getWidth(), out_h = s.swap_chain->getHeight();
+  auto *dk_swap = static_cast<plume::Deko3DSwapChain *>(s.swap_chain.get());
+  const plume::RenderFormat format = static_cast<const plume::Deko3DTexture *>(s.swap_chain->getTexture(0))->desc.format;
+  LsfgTarget &t = g_lsfg_target;
+  LsfgHistory &h = g_lsfg_history;
+  const bool history = lsfg_present::HistoryTargets(out_w, out_h, dk_swap->textures[0]->format);
+  if (history && (!h.texture[0] || !h.texture[1] || h.width != out_w || h.height != out_h)) {
+    for (uint32_t i = 0; i < 2; ++i) {
+      h.framebuffer[i].reset();
+      h.texture[i].reset();
+      plume::RenderTextureDesc desc =
+          plume::RenderTextureDesc::Texture2D(out_w, out_h, 1, plume::RenderFormat::R8G8B8A8_UNORM);
+      desc.flags |= plume::RenderTextureFlag::RENDER_TARGET | plume::RenderTextureFlag::NO_COMPRESSION;
+      h.texture[i] = s.device->createTexture(desc);
+      const plume::RenderTexture *attachment = h.texture[i].get();
+      h.framebuffer[i] =
+          h.texture[i] ? s.device->createFramebuffer(plume::RenderFramebufferDesc(&attachment, 1)) : nullptr;
+    }
+    h.width = out_w;
+    h.height = out_h;
+  }
+  const bool history_ready = history && h.texture[0] && h.texture[1] && h.framebuffer[0] && h.framebuffer[1];
+  const uint32_t turn = g_lsfg_frame & 1u;
+  const bool draw_history = history_ready && lsfg_present::DrawIntoHistoryNow();
+  const auto ensure = [&](LsfgTarget &target) {
+    if (target.texture && target.framebuffer && target.width == out_w && target.height == out_h && target.format == format)
+      return true;
+    target.framebuffer.reset();
+    target.texture.reset();
+    plume::RenderTextureDesc desc = plume::RenderTextureDesc::Texture2D(out_w, out_h, 1, format);
+    desc.flags |= plume::RenderTextureFlag::RENDER_TARGET | plume::RenderTextureFlag::NO_COMPRESSION;
+    target.texture = s.device->createTexture(desc);
+    const plume::RenderTexture *attachment = target.texture.get();
+    target.framebuffer =
+        target.texture ? s.device->createFramebuffer(plume::RenderFramebufferDesc(&attachment, 1)) : nullptr;
+    target.width = out_w;
+    target.height = out_h;
+    target.format = format;
+    return target.texture && target.framebuffer;
+  };
+  const bool keep = !draw_history && !history && lsfg_present::DrawIntoSlotNow() && ensure(g_lsfg_kept[0]) &&
+                    ensure(g_lsfg_kept[1]);
+  if (!draw_history && !keep)
+    (void)ensure(t);
+  plume::RenderTexture *target = draw_history ? h.texture[turn].get() : keep ? g_lsfg_kept[turn].texture.get() : t.texture.get();
+  plume::RenderFramebuffer *target_fb =
+      draw_history ? h.framebuffer[turn].get() : keep ? g_lsfg_kept[turn].framebuffer.get() : t.framebuffer.get();
+  if (!target || !target_fb)
+    return;
+  if (!Video::EnsureCommandListLocked())
+    return;
+  ++g_lsfg_frame;
+  static const uint32_t kProfileLabel = gpu_profile::Label("present and overlays");
+  gpu_profile::Mark(s, kProfileLabel);
+  plume::RenderCommandList *cmd = s.command_list;
+  if (draw_history || keep) {
+    const uint32_t wait_for = draw_history ? turn : 2u + turn;
+    lsfg_present::BeforeDraw(wait_for);
+  }
+  cmd->barriers(plume::RenderBarrierStage::GRAPHICS,
+                plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COLOR_WRITE));
+  cmd->setFramebuffer(target_fb);
+  const FrameFit fit = FitFrame(out_w, out_h, image.source_width ? image.source_width : image.width,
+                                image.source_height ? image.source_height : image.height);
+  const bool covers = fit.viewport.x <= 0.0f && fit.viewport.y <= 0.0f &&
+                      fit.viewport.x + fit.viewport.width >= float(out_w) &&
+                      fit.viewport.y + fit.viewport.height >= float(out_h);
+  if (!covers)
+    cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+  RecordScanOut(s, image, out_w, out_h);
+  cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(out_w), float(out_h)));
+  cmd->setScissors(plume::RenderRect(0, 0, int32_t(out_w), int32_t(out_h)));
+  if (s.overlay_hook)
+    s.overlay_hook(cmd, target_fb, out_w, out_h);
+  overlay::DrawLocked(cmd, out_w, out_h);
+  cmd->setFramebuffer(nullptr);
+  cmd->barriers(plume::RenderBarrierStage::COPY,
+                plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_SOURCE));
+  detail::SubmitAndAdvance(s, nullptr, nullptr);
+  const DkImage *dk_image = &static_cast<plume::Deko3DTexture *>(target)->image;
+  lsfg_present::FrameImages images;
+  if (history_ready) {
+    images.history[0] = &static_cast<plume::Deko3DTexture *>(h.texture[0].get())->image;
+    images.history[1] = &static_cast<plume::Deko3DTexture *>(h.texture[1].get())->image;
+  }
+  images.drawn = draw_history ? int(turn) : -1;
+  images.kept = keep ? int(2u + turn) : -1;
+  lsfg_present::SubmitFrame(dk_swap, *dk_image, images);
+}
+#endif
+
 // Records the back-buffer pass and presents. Caller holds s.mutex.
 void PresentLocked(VideoState &s, const PresentImage *image) {
   // Logs, once, why the GPU stopped if an earlier submission faulted.
@@ -604,6 +719,19 @@ void PresentLocked(VideoState &s, const PresentImage *image) {
       detail::SubmitAndAdvance(s, nullptr, nullptr);
     return;
   }
+
+#if defined(RENUT_LSFG)
+  {
+    const bool has_image = image && image->texture && image->descriptor != kInvalidDescriptor;
+    if (has_image && IsDeko3D() && lsfg_present::Planned(false, s.swap_chain->getTextureCount())) {
+      PresentGeneratedLocked(s, *image);
+      return;
+    }
+    if (lsfg_present::Active()) {
+      lsfg_present::Drain();
+    }
+  }
+#endif
 
   plume::RenderCommandSemaphore *acquire = s.acquire_semaphores[s.frame].get();
   uint32_t image_index = 0;

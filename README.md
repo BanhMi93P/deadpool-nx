@@ -72,7 +72,7 @@ the physical Switch button labels on your controller:
 | **R / L** | RB / LB | Sub-weapon / Momentum Modifier |
 | **+** | Start | Pause Menu |
 | **−** | Back | Upgrades Menu |
-| **+ & −** (together) | — | Quick Menu (FPS counter, Profiler, Frame Diagnostics) |
+| **+ & −** (together) | — | In-Game Settings Menu (Graphics, LSFG, Language, Controls, Achievements, FPS/Profiler) |
 | **Sticks / D-pad** | Sticks / D-pad | Move / Camera / Weapon Select |
 
 </div>
@@ -129,11 +129,15 @@ To temporarily disable DLC loading without deleting your files (saves are unaffe
 | `deadpool_system_core_max_pct` | `20` | Maximum duty-cycle cap (%) for background XMA audio decoding on Switch Core 3 |
 | `input_xbox_layout` | `false` | `false`: physical Xbox button positions with Switch Momentum HUD icons; `true`: match by button letter |
 | `input_joycon_sideways` | `true` | Allow single Joy-Con sideways grip |
+| `input_menu_combo` | `"PLUS+MINUS"` | Button combo to open the in-game Settings menu (default `+ & −`) |
 | `banjo_renut_resolve_skip` | `true` | Skip redundant EDRAM resolves where target contents are already current |
 | `deadpool_occlusion_real` | `true` | Real hardware deko3d occlusion queries (`DkCounter_SamplesPassed`) for UE3 visibility culling |
 | `ssasr_present_uncompressed` | `true` | Uncompressed swapchain images to skip present-time decompression pass |
 | `renut_dksh_unlocked_reads` | `true` | Lock-free per-thread DKSH shader cache reads |
 | `deadpool_physx_max_substeps` | `1` | Clamp PhysX fixed substeps to 30 Hz (with `deadpool_physx_max_dt = 0.033334`) |
+| `renut_lsfg_mode` | `0` | Optional LSFG frame generation (`0` = off, `1` = 2x, `2` = 3x; requires your own `Lossless.dll` in `lsfg/` or `sdmc:/config/lsfg/`) |
+| `renut_lsfg_performance` | `true` | LSFG performance mode (recommended on Switch) |
+| `renut_lsfg_height_handheld` / `docked` | `540` / `720` | Render height while LSFG is active in handheld / docked mode |
 | `deadpool_perf_log` | `false` | Write periodic frame-time and CPU/GPU diagnostic telemetry to `logs/` |
 
 </div>
@@ -171,7 +175,7 @@ Community guides:
 ## How it works
 
 - **Static recompilation, not emulation.** [ReXGlue](https://github.com/rexglue/rexglue-sdk) translates every PowerPC
-  function of `default.xex` to C++, compiled directly to AArch64 machine code with LTO and localized hot-function copies
+  function of `default.xex` to C++, compiled directly to AArch64 machine code with PGO, LTO, and localized hot-function copies
   (`app/generated/hot/`).
 - **Native deko3d renderer.** The game's Direct3D 9 / Xbox 360 command streams are rendered directly on the Switch's
   Maxwell GPU via Renut's Direct3D-level renderer and [plume](https://github.com/renderbag/plume)'s deko3d backend — no
@@ -223,6 +227,7 @@ Full build instructions are in [docs/building.md](docs/building.md).
 - **[hedge-dev](https://github.com/hedge-dev/XenosRecomp)** — XenosRecomp, the Xenos shader translator.
 - **[renderbag](https://github.com/renderbag/plume)** — plume; **[fincs](https://github.com/devkitPro/deko3d)** —
   deko3d and [uam](https://github.com/devkitPro/uam).
+- **PalindromicBreadLoaf** (`lsfg-deko3d`) and **[KhronosGroup](https://github.com/KhronosGroup/SPIRV-Cross)** (`SPIRV-Cross`) — optional LSFG frame generation backend.
 - **[devkitPro](https://devkitpro.org) and [switchbrew](https://github.com/switchbrew/libnx)** — devkitA64 and libnx.
 - The other libraries listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

@@ -4,7 +4,9 @@
 #include "renut_engine/gpu/overlay/overlay_drawer.h"
 
 #include <algorithm>
+#include <atomic>  // port 436
 #include <mutex>
+#include <string>  // port 436
 #include <utility>
 
 #include <plume_render_interface.h>
@@ -64,6 +66,9 @@ const plume::RenderInputSlot kVertexSlot(0, sizeof(rex::ui::ImmediateVertex),
 std::mutex g_frame_mutex;
 std::shared_ptr<const OverlayDrawer::Frame> g_latest;
 uint64_t g_frames_recorded = 0;  // UI thread
+// Port 436 (renut_nx_ultimate_base): overlay presentation counters for game_menu.cpp (OverlayDiag).
+std::atomic<uint64_t> g_frames_presented{0}, g_skip_none{0}, g_skip_empty{0}, g_skip_size{0}, g_skip_resources{0},
+    g_recorded_with_draws{0};
 
 // Host textures of textures gone, for the presenting thread to release.
 struct Released {
@@ -297,6 +302,8 @@ void OverlayDrawer::EndDrawBatch() {}
 
 void OverlayDrawer::End() {
   std::shared_ptr<const Frame> frame(std::move(recording_));
+  if (frame && !frame->draws.empty())
+    g_recorded_with_draws.fetch_add(1, std::memory_order_relaxed);  // port 436
   {
     std::lock_guard lock(g_frame_mutex);
     g_latest.swap(frame);
@@ -309,6 +316,15 @@ void OverlayDrawer::End() {
 
 uint64_t OverlayDrawer::FramesRecorded() {
   return g_frames_recorded;
+}
+
+// Port 436: for the game menu's log (game_menu.cpp declares it: no plume headers there).
+std::string OverlayDiag() {
+  const auto n = [](const std::atomic<uint64_t> &a) { return a.load(std::memory_order_relaxed); };
+  return fmt::format("recorded {} (with draws {}), presented {}; presents without it: no frame {}, no draws {}, no size "
+                     "{}, resources not made {}",
+                     g_frames_recorded, n(g_recorded_with_draws), n(g_frames_presented), n(g_skip_none), n(g_skip_empty),
+                     n(g_skip_size), n(g_skip_resources));
 }
 
 bool OverlayDrawer::HasLatest() {
@@ -333,9 +349,23 @@ void OverlayDrawer::DrawLatestLocked(plume::RenderCommandList *cmd,
     std::lock_guard lock(g_frame_mutex);
     frame = g_latest;
   }
-  if (!cmd || !frame || frame->draws.empty() || !frame->width || !frame->height || !width ||
-      !height || !EnsureResourcesLocked())
+  if (!cmd || !frame) {
+    g_skip_none.fetch_add(1, std::memory_order_relaxed);
     return;
+  }
+  if (frame->draws.empty()) {
+    g_skip_empty.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (!frame->width || !frame->height || !width || !height) {
+    g_skip_size.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (!EnsureResourcesLocked()) {
+    g_skip_resources.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  g_frames_presented.fetch_add(1, std::memory_order_relaxed);
   Resources &r = GetResources();
 
   cmd->setFramebuffer(framebuffer);
